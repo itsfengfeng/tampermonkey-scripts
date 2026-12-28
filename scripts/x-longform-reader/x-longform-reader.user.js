@@ -1,0 +1,2022 @@
+// ==UserScript==
+// @name         X Longform Reader
+// @namespace    https://github.com/itsfengfeng/tampermonkey-scripts
+// @version      26.1228.1
+// @description  专为 X (Twitter) 桌面端长文与长推文打造的现代排版与沉浸阅读增强脚本
+// @author       itsfengfeng
+// @match        https://x.com/*
+// @match        https://twitter.com/*
+// @icon         https://x.com/favicon.ico
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_addStyle
+// @grant        GM_setClipboard
+// @grant        GM_registerMenuCommand
+// @run-at       document-idle
+// @updateURL    https://raw.githubusercontent.com/itsfengfeng/tampermonkey-scripts/main/scripts/x-longform-reader/x-longform-reader.user.js
+// @downloadURL  https://raw.githubusercontent.com/itsfengfeng/tampermonkey-scripts/main/scripts/x-longform-reader/x-longform-reader.user.js
+// @homepageURL  https://github.com/itsfengfeng/tampermonkey-scripts
+// @supportURL   https://github.com/itsfengfeng/tampermonkey-scripts/issues
+// ==/UserScript==
+
+(() => {
+  'use strict';
+
+  const STORAGE_KEYS = {
+    SETTINGS: 'xlr_settings_v1',
+    PROGRESS: 'xlr_progress_v1',
+  };
+
+  const FONT_PRESETS = {
+    sans: {
+      label: '无衬线 · 现代清透',
+      latin: "'Inter', 'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
+      cjk: "'PingFang SC', 'HarmonyOS Sans SC', 'Noto Sans SC', 'Source Han Sans SC', 'Microsoft YaHei', sans-serif",
+      mono: "'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+    },
+    serif: {
+      label: '衬线体 · 纸书质感',
+      latin: "'Newsreader', 'Lora', Georgia, 'Times New Roman', serif",
+      cjk: "'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', 'STSong', serif",
+      mono: "'JetBrains Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+    },
+    system: {
+      label: '系统原生',
+      latin: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif",
+      cjk: "'PingFang SC', 'Microsoft YaHei', sans-serif",
+      mono: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+    },
+  };
+
+  const DEFAULT_SETTINGS = {
+    autoEnable: true,
+    optimizeLongPosts: true,
+    longPostThreshold: 140,
+    paperTheme: true,
+    fontPreset: 'sans',
+    customLatinFont: '',
+    customCjkFont: '',
+    customMonoFont: '',
+    fontSize: 17,
+    fontWeight: 430,
+    lineHeight: 1.78,
+    measure: 40, // ic
+    paraGap: 1.15, // em
+    wideMedia: true,
+    focusMode: false,
+    showToc: true,
+    showProgressBar: true,
+    showReadingMeta: true,
+    autoHideHeader: true,
+    collapseComments: false,
+    rememberProgress: true,
+    enableLightbox: true,
+    enableShortcuts: true,
+  };
+
+  let settings = loadSettings();
+
+  const state = {
+    url: location.href,
+    pageKey: getPageKey(),
+    pageKind: 'none', // 'article' | 'longpost' | 'status' | 'none'
+    active: false,
+    manualOverride: new Map(), // pageKey -> boolean
+    themeMode: 'light', // 'light' | 'dim' | 'dark'
+    tocItems: [],
+    tocHiddenTemp: false,
+    commentsExpanded: false,
+    lastScrollY: window.scrollY,
+    headerHidden: false,
+    progressRestoredFor: null,
+    settingsOpen: false,
+    lightboxOpen: false,
+  };
+
+  function loadSettings() {
+    try {
+      const raw = GM_getValue(STORAGE_KEYS.SETTINGS, null);
+      if (raw && typeof raw === 'object') {
+        return { ...DEFAULT_SETTINGS, ...raw };
+      }
+      if (typeof raw === 'string') {
+        return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+      }
+    } catch (_) {
+      // ignore storage parse error
+    }
+    return { ...DEFAULT_SETTINGS };
+  }
+
+  function saveSettings() {
+    try {
+      GM_setValue(STORAGE_KEYS.SETTINGS, settings);
+    } catch (_) {
+      // ignore
+    }
+  }
+
+  function loadProgressMap() {
+    try {
+      const raw = GM_getValue(STORAGE_KEYS.PROGRESS, {});
+      if (raw && typeof raw === 'object') return raw;
+      if (typeof raw === 'string') return JSON.parse(raw);
+    } catch (_) {
+      // ignore
+    }
+    return {};
+  }
+
+  function saveProgress(pageKey, scrollY, ratio) {
+    if (!settings.rememberProgress || !pageKey) return;
+    const map = loadProgressMap();
+    map[pageKey] = {
+      scrollY: Math.round(scrollY),
+      ratio: Number(ratio.toFixed(4)),
+      updatedAt: Date.now(),
+    };
+    const entries = Object.entries(map);
+    if (entries.length > 60) {
+      entries.sort((a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0));
+      const trimmed = Object.fromEntries(entries.slice(0, 60));
+      GM_setValue(STORAGE_KEYS.PROGRESS, trimmed);
+    } else {
+      GM_setValue(STORAGE_KEYS.PROGRESS, map);
+    }
+  }
+
+  function getPageKey(urlStr = location.href) {
+    try {
+      const u = new URL(urlStr);
+      const mStatus = u.pathname.match(/^\/([^/]+)\/status\/(\d+)/i);
+      if (mStatus) return `status:${mStatus[2]}`;
+      const mArticle = u.pathname.match(/^\/([^/]+)\/article\/(\d+)/i);
+      if (mArticle) return `article:${mArticle[2]}`;
+      const mIArticle = u.pathname.match(/^\/i\/articles\/([^/?#]+)/i);
+      if (mIArticle) return `iarticle:${mIArticle[1]}`;
+      return '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function isCandidateUrl(pathname = location.pathname) {
+    return (
+      /^\/[^/]+\/status\/\d+/i.test(pathname) ||
+      /^\/[^/]+\/article\/\d+/i.test(pathname) ||
+      /^\/i\/articles\/[^/]+/i.test(pathname)
+    );
+  }
+
+  function detectThemeMode() {
+    const bg = getComputedStyle(document.body).backgroundColor || '';
+    const m = bg.match(/\d+/g);
+    if (!m || m.length < 3) return 'light';
+    const [r, g, b] = m.map(Number);
+    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    if (lum > 180) return 'light';
+    if (lum > 18) return 'dim';
+    return 'dark';
+  }
+
+  function findArticleContainer() {
+    return (
+      document.querySelector('[data-testid="twitterArticleReadView"]') ||
+      document.querySelector('[data-testid="twitterArticleRichTextView"]') ||
+      document.querySelector('[data-testid="longformRichTextComponent"]')
+    );
+  }
+
+  function findFocalTweet() {
+    const tweets = Array.from(document.querySelectorAll('[data-testid="primaryColumn"] article[data-testid="tweet"]'));
+    if (!tweets.length) return null;
+    const statusMatch = location.pathname.match(/\/status\/(\d+)/i);
+    if (statusMatch) {
+      const statusId = statusMatch[1];
+      for (const t of tweets) {
+        if (t.querySelector(`a[href*="/status/${statusId}"] time`) || t.querySelector('[data-testid="twitterArticleReadView"]')) {
+          return t;
+        }
+      }
+      for (const t of tweets) {
+        if (t.querySelector(`a[href*="/status/${statusId}"]`) && !t.closest('[data-testid="quoteTweet"]')) {
+          return t;
+        }
+      }
+    }
+    return tweets[0];
+  }
+
+  function detectPageKind() {
+    if (!isCandidateUrl()) return 'none';
+    if (/^\/[^/]+\/article\/\d+/i.test(location.pathname) || /^\/i\/articles\//i.test(location.pathname)) {
+      return 'article';
+    }
+    if (findArticleContainer()) {
+      return 'article';
+    }
+    const heading = document.querySelector('[data-testid="primaryColumn"] h2[role="heading"]');
+    if (heading) {
+      const txt = heading.textContent.trim();
+      if (txt === '文章' || txt === 'Article' || txt === 'Articles') {
+        return 'article';
+      }
+    }
+    const focal = findFocalTweet();
+    if (focal) {
+      const tweetText = focal.querySelector('[data-testid="tweetText"]');
+      const text = tweetText ? tweetText.innerText.trim() : '';
+      const lineBreaks = (text.match(/\n/g) || []).length;
+      if (text.length >= settings.longPostThreshold || lineBreaks >= 3) {
+        return 'longpost';
+      }
+      return 'status';
+    }
+    return 'status';
+  }
+
+  function shouldActivate() {
+    if (!isCandidateUrl()) return false;
+    const key = state.pageKey;
+    if (state.manualOverride.has(key)) {
+      return state.manualOverride.get(key);
+    }
+    if (!settings.autoEnable) return false;
+    if (state.pageKind === 'article') return true;
+    if (state.pageKind === 'longpost' && settings.optimizeLongPosts) return true;
+    return false;
+  }
+
+  // ============================================================================
+  // Styles
+  // ============================================================================
+
+  GM_addStyle(`
+    :root {
+      --xlr-font-latin: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      --xlr-font-cjk: 'PingFang SC', 'HarmonyOS Sans SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
+      --xlr-font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --xlr-font-size: 17px;
+      --xlr-font-weight: 430;
+      --xlr-line-height: 1.78;
+      --xlr-measure: 40ic;
+      --xlr-para-gap: 1.15em;
+
+      --xlr-bg: #FAF9F5;
+      --xlr-fg: #1F2328;
+      --xlr-muted: #59636E;
+      --xlr-surface: #F1EFE8;
+      --xlr-surface-hover: #E8E5DC;
+      --xlr-border: rgba(31, 35, 40, 0.09);
+      --xlr-accent: #1D9BF0;
+      --xlr-shadow: 0 8px 30px rgba(0, 0, 0, 0.08);
+    }
+
+    html.xlr-theme-dim {
+      --xlr-bg: #17212B;
+      --xlr-fg: #DCE3EA;
+      --xlr-muted: #8B9BB0;
+      --xlr-surface: #1F2C3A;
+      --xlr-surface-hover: #273748;
+      --xlr-border: rgba(220, 227, 234, 0.10);
+      --xlr-shadow: 0 8px 30px rgba(0, 0, 0, 0.35);
+    }
+
+    html.xlr-theme-dark {
+      --xlr-bg: #141619;
+      --xlr-fg: #E2E5E9;
+      --xlr-muted: #8E96A0;
+      --xlr-surface: #1D2025;
+      --xlr-surface-hover: #262A31;
+      --xlr-border: rgba(226, 229, 233, 0.10);
+      --xlr-shadow: 0 8px 30px rgba(0, 0, 0, 0.5);
+    }
+
+    /* ==================== Layout: Keep Left, Expand Middle + Right ==================== */
+    html.xlr-active [data-testid="sidebarColumn"] {
+      display: none !important;
+    }
+
+    html.xlr-active main[role="main"] {
+      flex: 1 1 auto !important;
+      max-width: none !important;
+      align-items: stretch !important;
+    }
+
+    html.xlr-active main[role="main"] > div,
+    html.xlr-active main[role="main"] > div > div,
+    html.xlr-active main[role="main"] > div > div > div {
+      width: 100% !important;
+      max-width: none !important;
+    }
+
+    html.xlr-active [data-testid="primaryColumn"] {
+      max-width: none !important;
+      width: 100% !important;
+      flex: 1 1 auto !important;
+      border-right: none !important;
+      border-left: 1px solid var(--xlr-border) !important;
+      transition: background-color 0.2s ease;
+    }
+
+    /* Paper Theme Softening (A1) */
+    html.xlr-active.xlr-paper body,
+    html.xlr-active.xlr-paper [data-testid="primaryColumn"],
+    html.xlr-active.xlr-paper header[role="banner"] {
+      background-color: var(--xlr-bg) !important;
+    }
+
+    html.xlr-active.xlr-paper [data-testid="primaryColumn"] [data-testid="twitterArticleReadView"],
+    html.xlr-active.xlr-paper [data-testid="primaryColumn"] [data-testid="twitterArticleRichTextView"],
+    html.xlr-active.xlr-paper [data-testid="primaryColumn"] [data-testid="longformRichTextComponent"],
+    html.xlr-active.xlr-paper [data-testid="primaryColumn"] article[data-testid="tweet"] {
+      background-color: transparent !important;
+    }
+
+    /* Center Reading Canvas inside the expanded primaryColumn */
+    html.xlr-active [data-testid="primaryColumn"] section[role="region"] > div[aria-label],
+    html.xlr-active [data-testid="primaryColumn"] [data-testid="twitterArticleReadView"] {
+      width: 100% !important;
+      max-width: none !important;
+    }
+
+    html.xlr-active [data-testid="primaryColumn"] [data-testid="cellInnerDiv"] > div,
+    html.xlr-active [data-testid="primaryColumn"] [data-testid="twitterArticleReadView"] > div {
+      max-width: calc(var(--xlr-measure) + 64px) !important;
+      margin-left: auto !important;
+      margin-right: auto !important;
+      padding-left: 32px !important;
+      padding-right: 32px !important;
+      box-sizing: border-box !important;
+    }
+
+    @media (min-width: 1400px) {
+      html.xlr-active.xlr-has-toc [data-testid="primaryColumn"] [data-testid="cellInnerDiv"] > div,
+      html.xlr-active.xlr-has-toc [data-testid="primaryColumn"] [data-testid="twitterArticleReadView"] > div {
+        transform: translateX(-76px);
+      }
+    }
+
+    /* Remove harsh horizontal divider lines between blocks */
+    html.xlr-active [data-testid="primaryColumn"] [data-testid="cellInnerDiv"] > div > div > div {
+      border-color: var(--xlr-border) !important;
+    }
+
+    /* ==================== Cuvii Typography Engine (A2) ==================== */
+    html.xlr-active [data-testid="twitterArticleReadView"],
+    html.xlr-active [data-testid="twitterArticleRichTextView"],
+    html.xlr-active [data-testid="longformRichTextComponent"],
+    html.xlr-active .xlr-focal-tweet [data-testid="tweetText"] {
+      font-family: var(--xlr-font-latin), var(--xlr-font-cjk), sans-serif !important;
+      font-size: var(--xlr-font-size) !important;
+      line-height: var(--xlr-line-height) !important;
+      font-weight: var(--xlr-font-weight) !important;
+      text-autospace: normal;
+      text-wrap: pretty;
+      font-variant-numeric: tabular-nums;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+      letter-spacing: 0.005em;
+    }
+
+    html.xlr-active.xlr-paper [data-testid="twitterArticleReadView"],
+    html.xlr-active.xlr-paper [data-testid="twitterArticleRichTextView"],
+    html.xlr-active.xlr-paper [data-testid="longformRichTextComponent"],
+    html.xlr-active.xlr-paper .xlr-focal-tweet [data-testid="tweetText"] {
+      color: var(--xlr-fg) !important;
+    }
+
+    /* Ensure nested spans inside article / focal tweet inherit clean typography */
+    html.xlr-active [data-testid="twitterArticleRichTextView"] span,
+    html.xlr-active [data-testid="longformRichTextComponent"] span,
+    html.xlr-active .xlr-focal-tweet [data-testid="tweetText"] span {
+      font-family: inherit !important;
+      line-height: inherit !important;
+      text-autospace: normal;
+    }
+
+    html.xlr-active [data-testid="twitterArticleRichTextView"] div[data-block="true"],
+    html.xlr-active [data-testid="longformRichTextComponent"] div[data-block="true"],
+    html.xlr-active [data-testid="twitterArticleReadView"] p {
+      margin-top: 0 !important;
+      margin-bottom: var(--xlr-para-gap) !important;
+      text-wrap: pretty;
+    }
+
+    /* Headings: inner-tight, outer-loose proximity spacing + balanced wrapping */
+    html.xlr-active [data-testid="twitter-article-title"],
+    html.xlr-active [data-testid="twitterArticleReadView"] h1 {
+      font-family: var(--xlr-font-latin), var(--xlr-font-cjk), sans-serif !important;
+      font-size: calc(var(--xlr-font-size) * 1.85) !important;
+      line-height: 1.24 !important;
+      letter-spacing: -0.025em !important;
+      font-weight: 700 !important;
+      text-wrap: balance !important;
+      margin-top: 0.8em !important;
+      margin-bottom: 0.7em !important;
+    }
+
+    html.xlr-active [data-testid="twitterArticleReadView"] h2,
+    html.xlr-active [data-testid="twitterArticleRichTextView"] h2,
+    html.xlr-active [data-testid="longformRichTextComponent"] h2 {
+      font-family: var(--xlr-font-latin), var(--xlr-font-cjk), sans-serif !important;
+      font-size: calc(var(--xlr-font-size) * 1.38) !important;
+      line-height: 1.3 !important;
+      letter-spacing: -0.018em !important;
+      font-weight: 650 !important;
+      text-wrap: balance !important;
+      margin-top: 2.2em !important;
+      margin-bottom: 0.6em !important;
+    }
+
+    html.xlr-active [data-testid="twitterArticleReadView"] h3,
+    html.xlr-active [data-testid="twitterArticleRichTextView"] h3,
+    html.xlr-active [data-testid="longformRichTextComponent"] h3 {
+      font-family: var(--xlr-font-latin), var(--xlr-font-cjk), sans-serif !important;
+      font-size: calc(var(--xlr-font-size) * 1.16) !important;
+      line-height: 1.36 !important;
+      letter-spacing: -0.01em !important;
+      font-weight: 600 !important;
+      text-wrap: balance !important;
+      margin-top: 1.75em !important;
+      margin-bottom: 0.5em !important;
+    }
+
+    /* Inline code visual-size calibration (0.875em) */
+    html.xlr-active [data-testid="twitterArticleReadView"] code,
+    html.xlr-active .xlr-focal-tweet code {
+      font-family: var(--xlr-font-mono) !important;
+      font-size: 0.875em !important;
+      padding: 0.14em 0.38em;
+      border-radius: 5px;
+      background: var(--xlr-surface);
+    }
+
+    html.xlr-active [data-testid="twitterArticleReadView"] pre,
+    html.xlr-active [data-testid="twitterArticleReadView"] pre code {
+      font-family: var(--xlr-font-mono) !important;
+      font-size: 0.86em !important;
+      line-height: 1.6 !important;
+      background: var(--xlr-surface) !important;
+      border-radius: 10px !important;
+      border: 1px solid var(--xlr-border) !important;
+      padding: 16px 20px !important;
+      overflow-x: auto !important;
+    }
+
+    /* Blockquote & Quote Tweet Softening (A3) */
+    html.xlr-active [data-testid="twitterArticleReadView"] blockquote {
+      margin: 1.5em 0 !important;
+      padding: 0.75em 1.25em !important;
+      border-left: 3px solid var(--xlr-accent) !important;
+      background: var(--xlr-surface) !important;
+      border-radius: 0 10px 10px 0 !important;
+      color: var(--xlr-muted) !important;
+    }
+
+    html.xlr-active [data-testid="quoteTweet"],
+    html.xlr-active .xlr-focal-tweet div[role="link"][tabindex="0"] {
+      border-color: var(--xlr-border) !important;
+      background-color: var(--xlr-surface) !important;
+      border-radius: 14px !important;
+    }
+
+    /* Wide Media Breakout (A3) */
+    @media (min-width: 1200px) {
+      html.xlr-active.xlr-wide-media [data-testid="twitterArticleReadView"] [data-testid="tweetPhoto"],
+      html.xlr-active.xlr-wide-media [data-testid="twitterArticleReadView"] figure,
+      html.xlr-active.xlr-wide-media [data-testid="twitterArticleReadView"] pre {
+        width: min(calc(100% + 88px), calc(100vw - 420px)) !important;
+        max-width: none !important;
+        margin-left: 50% !important;
+        transform: translateX(-50%) !important;
+        border-radius: 12px !important;
+        overflow: hidden;
+      }
+    }
+
+    html.xlr-active.xlr-lightbox-on [data-testid="twitterArticleReadView"] img,
+    html.xlr-active.xlr-lightbox-on .xlr-focal-tweet [data-testid="tweetPhoto"] img {
+      cursor: zoom-in !important;
+    }
+
+    /* Paragraph Focus Mode (A4) */
+    html.xlr-active.xlr-focus-mode [data-testid="twitterArticleRichTextView"] div[data-block="true"],
+    html.xlr-active.xlr-focus-mode [data-testid="longformRichTextComponent"] div[data-block="true"],
+    html.xlr-active.xlr-focus-mode [data-testid="twitterArticleReadView"] p {
+      opacity: 0.42;
+      transition: opacity 0.2s ease;
+    }
+    html.xlr-active.xlr-focus-mode [data-testid="twitterArticleRichTextView"] div[data-block="true"]:hover,
+    html.xlr-active.xlr-focus-mode [data-testid="longformRichTextComponent"] div[data-block="true"]:hover,
+    html.xlr-active.xlr-focus-mode [data-testid="twitterArticleReadView"] p:hover {
+      opacity: 1;
+    }
+
+    /* Auto-Hide Sticky Top Header (B2) */
+    html.xlr-active [data-testid="primaryColumn"] > div > div:first-child {
+      transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+    }
+    html.xlr-active.xlr-header-hidden [data-testid="primaryColumn"] > div > div:first-child {
+      transform: translateY(-105%);
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    /* ==================== Left Sidebar Proxy Search Box ==================== */
+    #xlr-left-search {
+      display: none;
+      margin: 12px 12px 8px 0;
+      width: 220px;
+      max-width: calc(100% - 12px);
+      position: relative;
+      z-index: 20;
+    }
+    html.xlr-active #xlr-left-search {
+      display: block;
+    }
+    @media (max-width: 1265px) {
+      #xlr-left-search {
+        display: none !important;
+      }
+    }
+    #xlr-left-search form {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--xlr-surface);
+      border: 1px solid var(--xlr-border);
+      border-radius: 9999px;
+      padding: 8px 14px;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    #xlr-left-search form:focus-within {
+      border-color: var(--xlr-accent);
+      box-shadow: 0 0 0 2px rgba(29, 155, 240, 0.16);
+    }
+    #xlr-left-search svg {
+      width: 16px;
+      height: 16px;
+      flex: 0 0 auto;
+      color: var(--xlr-muted);
+    }
+    #xlr-left-search input {
+      width: 100%;
+      border: none;
+      outline: none;
+      background: transparent;
+      color: var(--xlr-fg);
+      font-size: 14px;
+      font-family: var(--xlr-font-latin), var(--xlr-font-cjk), sans-serif;
+    }
+    #xlr-left-search input::placeholder {
+      color: var(--xlr-muted);
+    }
+
+    /* ==================== Top Reading Progress Bar (B1) ==================== */
+    #xlr-progress-bar {
+      position: fixed;
+      top: 0;
+      left: 0;
+      height: 2.5px;
+      width: 0%;
+      background: linear-gradient(90deg, var(--xlr-accent), #60A5FA);
+      z-index: 99990;
+      pointer-events: none;
+      transition: width 0.08s linear;
+      display: none;
+    }
+    html.xlr-active.xlr-show-progress #xlr-progress-bar {
+      display: block;
+    }
+
+    /* ==================== Reading Meta Bar (B1) ==================== */
+    #xlr-meta-bar {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin: 12px auto 16px auto;
+      max-width: calc(var(--xlr-measure) + 64px);
+      padding: 8px 32px;
+      box-sizing: border-box;
+      font-family: var(--xlr-font-latin), var(--xlr-font-cjk), sans-serif;
+      font-size: 13px;
+      color: var(--xlr-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    @media (min-width: 1400px) {
+      html.xlr-active.xlr-has-toc #xlr-meta-bar {
+        transform: translateX(-76px);
+      }
+    }
+    #xlr-meta-bar .xlr-meta-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: var(--xlr-surface);
+      border: 1px solid var(--xlr-border);
+    }
+
+    /* ==================== Right-Side Floating Auto TOC (B1) ==================== */
+    #xlr-toc {
+      position: fixed;
+      top: 92px;
+      right: 28px;
+      width: 224px;
+      max-height: calc(100vh - 180px);
+      overflow-y: auto;
+      padding: 12px 14px;
+      border-radius: 14px;
+      background: color-mix(in srgb, var(--xlr-bg) 86%, transparent);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid var(--xlr-border);
+      font-family: var(--xlr-font-latin), var(--xlr-font-cjk), sans-serif;
+      font-size: 13px;
+      line-height: 1.45;
+      z-index: 9990;
+      display: none;
+      scrollbar-width: thin;
+    }
+    html.xlr-active.xlr-has-toc #xlr-toc {
+      display: block;
+    }
+    @media (max-width: 1360px) {
+      html.xlr-active.xlr-has-toc #xlr-toc {
+        display: none;
+      }
+    }
+    #xlr-toc .xlr-toc-title {
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--xlr-muted);
+      margin-bottom: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    #xlr-toc ul {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    #xlr-toc li a {
+      display: block;
+      padding: 4px 8px;
+      border-radius: 7px;
+      color: var(--xlr-muted);
+      text-decoration: none;
+      transition: background 0.15s ease, color 0.15s ease;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    #xlr-toc li a:hover {
+      background: var(--xlr-surface);
+      color: var(--xlr-fg);
+    }
+    #xlr-toc li a.xlr-toc-active {
+      background: var(--xlr-surface);
+      color: var(--xlr-accent);
+      font-weight: 600;
+    }
+    #xlr-toc li.xlr-toc-h3 a {
+      padding-left: 18px;
+      font-size: 12.5px;
+    }
+
+    /* ==================== Comment Collapse (B3) ==================== */
+    html.xlr-active .xlr-reply-hidden {
+      display: none !important;
+    }
+    #xlr-comments-bar {
+      max-width: calc(var(--xlr-measure) + 64px);
+      margin: 24px auto 32px auto;
+      padding: 0 32px;
+      box-sizing: border-box;
+    }
+    @media (min-width: 1400px) {
+      html.xlr-active.xlr-has-toc #xlr-comments-bar {
+        transform: translateX(-76px);
+      }
+    }
+    #xlr-comments-bar button {
+      width: 100%;
+      padding: 12px 16px;
+      border-radius: 12px;
+      border: 1px solid var(--xlr-border);
+      background: var(--xlr-surface);
+      color: var(--xlr-fg);
+      font-family: var(--xlr-font-latin), var(--xlr-font-cjk), sans-serif;
+      font-size: 14px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.15s ease;
+    }
+    #xlr-comments-bar button:hover {
+      background: var(--xlr-surface-hover);
+    }
+
+    /* ==================== Floating Control Pill ==================== */
+    #xlr-toolbar {
+      position: fixed;
+      right: 24px;
+      bottom: 24px;
+      z-index: 99950;
+      display: none;
+      align-items: center;
+      gap: 4px;
+      padding: 5px 6px;
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--xlr-bg) 90%, transparent);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border: 1px solid var(--xlr-border);
+      box-shadow: var(--xlr-shadow);
+      font-family: var(--xlr-font-latin), var(--xlr-font-cjk), sans-serif;
+    }
+    #xlr-toolbar.xlr-visible {
+      display: inline-flex;
+    }
+    #xlr-toolbar button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      height: 32px;
+      padding: 0 11px;
+      border: none;
+      border-radius: 999px;
+      background: transparent;
+      color: var(--xlr-fg);
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease;
+      white-space: nowrap;
+    }
+    #xlr-toolbar button:hover {
+      background: var(--xlr-surface);
+    }
+    #xlr-toolbar button.xlr-btn-on {
+      background: var(--xlr-accent);
+      color: #FFFFFF;
+    }
+    #xlr-toolbar button.xlr-icon-btn {
+      width: 32px;
+      padding: 0;
+    }
+
+    /* ==================== Settings Drawer ==================== */
+    #xlr-settings-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.28);
+      backdrop-filter: blur(2px);
+      z-index: 99960;
+      display: none;
+    }
+    #xlr-settings-backdrop.xlr-open {
+      display: block;
+    }
+    #xlr-settings-drawer {
+      position: fixed;
+      top: 16px;
+      right: 16px;
+      bottom: 16px;
+      width: 348px;
+      max-width: calc(100vw - 32px);
+      background: var(--xlr-bg);
+      color: var(--xlr-fg);
+      border: 1px solid var(--xlr-border);
+      border-radius: 18px;
+      box-shadow: var(--xlr-shadow);
+      z-index: 99970;
+      display: none;
+      flex-direction: column;
+      overflow: hidden;
+      font-family: var(--xlr-font-latin), var(--xlr-font-cjk), sans-serif;
+    }
+    #xlr-settings-drawer.xlr-open {
+      display: flex;
+    }
+    .xlr-drawer-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 16px 20px 12px 20px;
+      border-bottom: 1px solid var(--xlr-border);
+    }
+    .xlr-drawer-head h3 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 650;
+      color: var(--xlr-fg);
+    }
+    .xlr-drawer-head span {
+      font-size: 11px;
+      color: var(--xlr-muted);
+      margin-left: 6px;
+      font-weight: 400;
+    }
+    .xlr-drawer-close {
+      border: none;
+      background: transparent;
+      color: var(--xlr-muted);
+      font-size: 18px;
+      cursor: pointer;
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      display: grid;
+      place-items: center;
+    }
+    .xlr-drawer-close:hover {
+      background: var(--xlr-surface);
+      color: var(--xlr-fg);
+    }
+    .xlr-drawer-body {
+      flex: 1 1 auto;
+      overflow-y: auto;
+      padding: 16px 20px 24px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+    .xlr-group {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .xlr-group-title {
+      font-size: 11px;
+      font-weight: 650;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--xlr-muted);
+    }
+    .xlr-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 13.5px;
+    }
+    .xlr-row label {
+      color: var(--xlr-fg);
+      cursor: pointer;
+    }
+    .xlr-slider-row {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 13px;
+    }
+    .xlr-slider-top {
+      display: flex;
+      justify-content: space-between;
+      color: var(--xlr-fg);
+    }
+    .xlr-slider-val {
+      color: var(--xlr-muted);
+      font-variant-numeric: tabular-nums;
+      font-size: 12.5px;
+    }
+    .xlr-slider-row input[type="range"] {
+      width: 100%;
+      accent-color: var(--xlr-accent);
+      cursor: pointer;
+    }
+    .xlr-input,
+    .xlr-select {
+      width: 100%;
+      padding: 7px 10px;
+      border-radius: 9px;
+      border: 1px solid var(--xlr-border);
+      background: var(--xlr-surface);
+      color: var(--xlr-fg);
+      font-size: 13px;
+      box-sizing: border-box;
+      outline: none;
+    }
+    .xlr-input:focus,
+    .xlr-select:focus {
+      border-color: var(--xlr-accent);
+    }
+    .xlr-switch {
+      appearance: none;
+      width: 36px;
+      height: 20px;
+      border-radius: 999px;
+      background: var(--xlr-surface-hover);
+      border: 1px solid var(--xlr-border);
+      position: relative;
+      cursor: pointer;
+      transition: background 0.16s ease;
+      flex: 0 0 auto;
+    }
+    .xlr-switch::after {
+      content: '';
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: #FFFFFF;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.2);
+      transition: transform 0.16s ease;
+    }
+    .xlr-switch:checked {
+      background: var(--xlr-accent);
+      border-color: var(--xlr-accent);
+    }
+    .xlr-switch:checked::after {
+      transform: translateX(16px);
+    }
+    .xlr-drawer-foot {
+      padding: 12px 20px;
+      border-top: 1px solid var(--xlr-border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+      color: var(--xlr-muted);
+    }
+    .xlr-reset-btn {
+      border: 1px solid var(--xlr-border);
+      background: var(--xlr-surface);
+      color: var(--xlr-fg);
+      padding: 6px 12px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      cursor: pointer;
+    }
+    .xlr-reset-btn:hover {
+      background: var(--xlr-surface-hover);
+    }
+
+    /* ==================== Toast & Resume Pill ==================== */
+    #xlr-toast {
+      position: fixed;
+      left: 50%;
+      bottom: 28px;
+      transform: translateX(-50%) translateY(16px);
+      z-index: 99995;
+      padding: 9px 16px;
+      border-radius: 999px;
+      background: var(--xlr-fg);
+      color: var(--xlr-bg);
+      font-family: var(--xlr-font-latin), var(--xlr-font-cjk), sans-serif;
+      font-size: 13px;
+      font-weight: 500;
+      box-shadow: var(--xlr-shadow);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s ease, transform 0.2s ease;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    #xlr-toast.xlr-show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+      pointer-events: auto;
+    }
+    #xlr-toast button {
+      border: none;
+      background: var(--xlr-accent);
+      color: #FFFFFF;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    /* ==================== Smooth Image Lightbox (C4) ==================== */
+    #xlr-lightbox {
+      position: fixed;
+      inset: 0;
+      z-index: 99999;
+      background: rgba(10, 12, 16, 0.88);
+      backdrop-filter: blur(8px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      user-select: none;
+    }
+    #xlr-lightbox.xlr-open {
+      display: flex;
+    }
+    #xlr-lightbox img {
+      max-width: 90vw;
+      max-height: 90vh;
+      border-radius: 8px;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
+      transform-origin: center center;
+      cursor: grab;
+      transition: transform 0.06s ease-out;
+    }
+    #xlr-lightbox img:active {
+      cursor: grabbing;
+    }
+    #xlr-lightbox-hint {
+      position: fixed;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      color: rgba(255, 255, 255, 0.72);
+      font-size: 12px;
+      background: rgba(0, 0, 0, 0.45);
+      padding: 5px 12px;
+      border-radius: 999px;
+      pointer-events: none;
+      font-family: var(--xlr-font-latin), var(--xlr-font-cjk), sans-serif;
+    }
+  `);
+
+  // ============================================================================
+  // Apply CSS Variables & Classes
+  // ============================================================================
+
+  function applySettingsToDom() {
+    const root = document.documentElement;
+    const preset = FONT_PRESETS[settings.fontPreset] || FONT_PRESETS.sans;
+    const latin = settings.customLatinFont.trim() || preset.latin;
+    const cjk = settings.customCjkFont.trim() || preset.cjk;
+    const mono = settings.customMonoFont.trim() || preset.mono;
+
+    root.style.setProperty('--xlr-font-latin', latin);
+    root.style.setProperty('--xlr-font-cjk', cjk);
+    root.style.setProperty('--xlr-font-mono', mono);
+    root.style.setProperty('--xlr-font-size', `${settings.fontSize}px`);
+    root.style.setProperty('--xlr-font-weight', String(settings.fontWeight));
+    root.style.setProperty('--xlr-line-height', String(settings.lineHeight));
+    root.style.setProperty('--xlr-measure', `${settings.measure}ic`);
+    root.style.setProperty('--xlr-para-gap', `${settings.paraGap}em`);
+
+    state.themeMode = detectThemeMode();
+    root.classList.toggle('xlr-theme-light', state.themeMode === 'light');
+    root.classList.toggle('xlr-theme-dim', state.themeMode === 'dim');
+    root.classList.toggle('xlr-theme-dark', state.themeMode === 'dark');
+
+    root.classList.toggle('xlr-active', state.active);
+    root.classList.toggle('xlr-paper', settings.paperTheme);
+    root.classList.toggle('xlr-wide-media', settings.wideMedia);
+    root.classList.toggle('xlr-focus-mode', settings.focusMode);
+    root.classList.toggle('xlr-show-progress', settings.showProgressBar);
+    root.classList.toggle('xlr-lightbox-on', settings.enableLightbox);
+    root.classList.toggle(
+      'xlr-has-toc',
+      state.active && settings.showToc && !state.tocHiddenTemp && state.tocItems.length >= 2
+    );
+
+    if (!state.active || !settings.autoHideHeader) {
+      state.headerHidden = false;
+      root.classList.remove('xlr-header-hidden');
+    }
+
+    updateToolbarState();
+  }
+
+  // ============================================================================
+  // UI Components
+  // ============================================================================
+
+  let toastTimer = null;
+  function showToast(message, actionLabel = '', onAction = null, duration = 2600) {
+    let el = document.getElementById('xlr-toast');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'xlr-toast';
+      document.body.appendChild(el);
+    }
+    el.innerHTML = '';
+    const span = document.createElement('span');
+    span.textContent = message;
+    el.appendChild(span);
+
+    if (actionLabel && typeof onAction === 'function') {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = actionLabel;
+      btn.addEventListener('click', () => {
+        onAction();
+        el.classList.remove('xlr-show');
+      });
+      el.appendChild(btn);
+    }
+
+    el.classList.add('xlr-show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      el.classList.remove('xlr-show');
+    }, duration);
+  }
+
+  function ensureLeftSearchBox() {
+    const header = document.querySelector('header[role="banner"]');
+    if (!header) return;
+    if (document.getElementById('xlr-left-search')) return;
+
+    const nav = header.querySelector('nav[role="navigation"]');
+    const targetParent = nav ? nav.parentElement : header;
+    if (!targetParent) return;
+
+    const wrap = document.createElement('div');
+    wrap.id = 'xlr-left-search';
+    wrap.innerHTML = `
+      <form role="search" aria-label="搜索 X">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="11" cy="11" r="7"></circle>
+          <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+        </svg>
+        <input type="search" placeholder="搜索 X" autocomplete="off" />
+      </form>
+    `;
+    const form = wrap.querySelector('form');
+    const input = wrap.querySelector('input');
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const q = input.value.trim();
+      if (!q) return;
+      window.location.href = `${location.origin}/search?q=${encodeURIComponent(q)}&src=typed_query`;
+    });
+
+    if (nav && nav.nextSibling) {
+      targetParent.insertBefore(wrap, nav.nextSibling);
+    } else {
+      targetParent.appendChild(wrap);
+    }
+  }
+
+  function ensureProgressBar() {
+    if (!document.getElementById('xlr-progress-bar')) {
+      const bar = document.createElement('div');
+      bar.id = 'xlr-progress-bar';
+      document.body.appendChild(bar);
+    }
+  }
+
+  function ensureToolbar() {
+    let bar = document.getElementById('xlr-toolbar');
+    if (bar) return bar;
+
+    bar = document.createElement('div');
+    bar.id = 'xlr-toolbar';
+    bar.innerHTML = `
+      <button type="button" data-act="toggle" title="切换阅读模式 (Alt+R)">阅读模式</button>
+      <button type="button" data-act="copy-md" title="复制净版 Markdown">复制 MD</button>
+      <button type="button" data-act="toc" class="xlr-icon-btn" title="显示/隐藏目录 (T)">☰</button>
+      <button type="button" data-act="settings" class="xlr-icon-btn" title="排版设置 (Alt+,)">⚙</button>
+    `;
+
+    bar.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-act]');
+      if (!btn) return;
+      const act = btn.dataset.act;
+      if (act === 'toggle') toggleReadingMode();
+      else if (act === 'copy-md') exportCurrentMarkdown();
+      else if (act === 'toc') toggleTocVisibility();
+      else if (act === 'settings') toggleSettingsDrawer();
+    });
+
+    document.body.appendChild(bar);
+    return bar;
+  }
+
+  function updateToolbarState() {
+    const bar = ensureToolbar();
+    const visible = isCandidateUrl();
+    bar.classList.toggle('xlr-visible', visible);
+    const toggleBtn = bar.querySelector('button[data-act="toggle"]');
+    if (toggleBtn) {
+      toggleBtn.classList.toggle('xlr-btn-on', state.active);
+      toggleBtn.textContent = state.active ? '阅读中' : '阅读模式';
+    }
+    const tocBtn = bar.querySelector('button[data-act="toc"]');
+    if (tocBtn) {
+      tocBtn.style.display = state.active && state.tocItems.length >= 2 ? 'inline-flex' : 'none';
+    }
+  }
+
+  function toggleReadingMode() {
+    if (!isCandidateUrl()) return;
+    const next = !state.active;
+    state.manualOverride.set(state.pageKey, next);
+    state.active = next;
+    applySettingsToDom();
+    if (next) {
+      enhanceCurrentPage();
+      showToast('已开启沉浸阅读模式');
+    } else {
+      cleanupPageEnhancements();
+      showToast('已切回 X 原版视图');
+    }
+  }
+
+  function toggleTocVisibility() {
+    if (!state.active || state.tocItems.length < 2) return;
+    state.tocHiddenTemp = !state.tocHiddenTemp;
+    applySettingsToDom();
+  }
+
+  // ============================================================================
+  // Reading Meta (Word Count & Read Time) + Auto TOC (B1)
+  // ============================================================================
+
+  function countWordsAndTime(text) {
+    const cleaned = (text || '').replace(/\s+/g, ' ').trim();
+    const cjkMatches = cleaned.match(/[\u4e00-\u9fff\u3400-\u4dbf]/g) || [];
+    const latinWords = cleaned
+      .replace(/[\u4e00-\u9fff\u3400-\u4dbf]/g, ' ')
+      .split(/\s+/)
+      .filter((w) => /[A-Za-z0-9]/.test(w));
+    const totalUnits = cjkMatches.length + latinWords.length;
+    const minutes = Math.max(1, Math.ceil(cjkMatches.length / 420 + latinWords.length / 220));
+    return { totalUnits, minutes };
+  }
+
+  function renderReadingMeta() {
+    const old = document.getElementById('xlr-meta-bar');
+    if (old) old.remove();
+    if (!state.active || !settings.showReadingMeta) return;
+
+    const article = findArticleContainer();
+    const focal = findFocalTweet();
+    const target = article || focal;
+    if (!target) return;
+
+    const text = target.innerText || '';
+    if (text.trim().length < 60) return;
+
+    const { totalUnits, minutes } = countWordsAndTime(text);
+    const bar = document.createElement('div');
+    bar.id = 'xlr-meta-bar';
+    bar.innerHTML = `
+      <span class="xlr-meta-pill">${state.pageKind === 'article' ? 'X 长文' : '长推文'}</span>
+      <span class="xlr-meta-pill">约 ${totalUnits.toLocaleString()} 字</span>
+      <span class="xlr-meta-pill">预计阅读 ${minutes} 分钟</span>
+    `;
+    target.parentElement?.insertBefore(bar, target);
+  }
+
+  function buildToc() {
+    let tocEl = document.getElementById('xlr-toc');
+    if (!tocEl) {
+      tocEl = document.createElement('aside');
+      tocEl.id = 'xlr-toc';
+      document.body.appendChild(tocEl);
+    }
+
+    state.tocItems = [];
+    if (!state.active || !settings.showToc) {
+      tocEl.innerHTML = '';
+      applySettingsToDom();
+      return;
+    }
+
+    const article = findArticleContainer();
+    if (!article) {
+      tocEl.innerHTML = '';
+      applySettingsToDom();
+      return;
+    }
+
+    const headings = Array.from(article.querySelectorAll('h1, h2, h3')).filter(
+      (h) => h.textContent && h.textContent.trim().length > 0
+    );
+
+    if (headings.length < 2) {
+      tocEl.innerHTML = '';
+      applySettingsToDom();
+      return;
+    }
+
+    const ul = document.createElement('ul');
+    headings.forEach((h, idx) => {
+      const id = `xlr-heading-${idx}`;
+      h.dataset.xlrHeadingId = id;
+      const tag = h.tagName.toLowerCase();
+      const text = h.textContent.trim();
+      state.tocItems.push({ id, el: h, tag, text });
+
+      const li = document.createElement('li');
+      li.className = tag === 'h3' ? 'xlr-toc-h3' : 'xlr-toc-h2';
+      const a = document.createElement('a');
+      a.href = `#${id}`;
+      a.textContent = text;
+      a.title = text;
+      a.dataset.targetId = id;
+      a.addEventListener('click', (e) => {
+        e.preventDefault();
+        h.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+      li.appendChild(a);
+      ul.appendChild(li);
+    });
+
+    tocEl.innerHTML = `<div class="xlr-toc-title"><span>目录</span><span>${headings.length}</span></div>`;
+    tocEl.appendChild(ul);
+    applySettingsToDom();
+    updateActiveTocItem();
+  }
+
+  function updateActiveTocItem() {
+    if (!state.tocItems.length) return;
+    let activeId = state.tocItems[0].id;
+    const offset = 130;
+    for (const item of state.tocItems) {
+      const rect = item.el.getBoundingClientRect();
+      if (rect.top <= offset) {
+        activeId = item.id;
+      } else {
+        break;
+      }
+    }
+    const links = document.querySelectorAll('#xlr-toc a[data-target-id]');
+    links.forEach((a) => {
+      a.classList.toggle('xlr-toc-active', a.dataset.targetId === activeId);
+    });
+  }
+
+  // ============================================================================
+  // Comment Section Collapse (B3)
+  // ============================================================================
+
+  function applyCommentCollapse() {
+    const oldBar = document.getElementById('xlr-comments-bar');
+    if (oldBar) oldBar.remove();
+    document.querySelectorAll('.xlr-reply-hidden').forEach((el) => el.classList.remove('xlr-reply-hidden'));
+
+    if (!state.active || !settings.collapseComments) return;
+
+    const focal = findFocalTweet();
+    if (!focal) return;
+    const focalCell = focal.closest('[data-testid="cellInnerDiv"]');
+    if (!focalCell || !focalCell.parentElement) return;
+
+    const cells = Array.from(focalCell.parentElement.children).filter(
+      (el) => el.getAttribute && el.getAttribute('data-testid') === 'cellInnerDiv'
+    );
+    const focalIndex = cells.indexOf(focalCell);
+    if (focalIndex === -1) return;
+
+    const replyCells = cells.slice(focalIndex + 1);
+    if (!replyCells.length) return;
+
+    if (!state.commentsExpanded) {
+      replyCells.forEach((cell) => cell.classList.add('xlr-reply-hidden'));
+    }
+
+    const bar = document.createElement('div');
+    bar.id = 'xlr-comments-bar';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = state.commentsExpanded ? '收起评论区' : `展开评论区（当前已加载 ${replyCells.length} 条）`;
+    btn.addEventListener('click', () => {
+      state.commentsExpanded = !state.commentsExpanded;
+      applyCommentCollapse();
+    });
+    bar.appendChild(btn);
+    focalCell.parentElement.insertBefore(bar, focalCell.nextSibling);
+  }
+
+  // ============================================================================
+  // Reading Progress Bookmark & Scroll Handler (B1, B2, C1)
+  // ============================================================================
+
+  let saveProgressTimer = null;
+
+  function onScroll() {
+    if (!state.active) return;
+
+    const scrollY = window.scrollY;
+    const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+    const ratio = Math.min(1, Math.max(0, scrollY / maxScroll));
+
+    const bar = document.getElementById('xlr-progress-bar');
+    if (bar && settings.showProgressBar) {
+      bar.style.width = `${(ratio * 100).toFixed(2)}%`;
+    }
+
+    if (settings.autoHideHeader) {
+      const delta = scrollY - state.lastScrollY;
+      if (scrollY > 140 && delta > 8 && !state.headerHidden) {
+        state.headerHidden = true;
+        document.documentElement.classList.add('xlr-header-hidden');
+      } else if ((delta < -8 || scrollY < 80) && state.headerHidden) {
+        state.headerHidden = false;
+        document.documentElement.classList.remove('xlr-header-hidden');
+      }
+    }
+    state.lastScrollY = scrollY;
+
+    if (state.tocItems.length >= 2) {
+      updateActiveTocItem();
+    }
+
+    if (settings.rememberProgress && state.pageKey) {
+      clearTimeout(saveProgressTimer);
+      saveProgressTimer = setTimeout(() => {
+        saveProgress(state.pageKey, window.scrollY, ratio);
+      }, 900);
+    }
+  }
+
+  function checkAndOfferResume() {
+    if (!state.active || !settings.rememberProgress || !state.pageKey) return;
+    if (state.progressRestoredFor === state.pageKey) return;
+    state.progressRestoredFor = state.pageKey;
+
+    const map = loadProgressMap();
+    const record = map[state.pageKey];
+    if (!record || record.ratio < 0.06 || record.ratio > 0.96 || record.scrollY < 260) return;
+
+    const pct = Math.round(record.ratio * 100);
+    showToast(
+      `上次读到 ${pct}%`,
+      '继续阅读',
+      () => {
+        window.scrollTo({ top: record.scrollY, behavior: 'smooth' });
+      },
+      7000
+    );
+  }
+
+  // ============================================================================
+  // One-Click Clean Markdown Export (C3)
+  // ============================================================================
+
+  function nodeToMarkdown(node) {
+    if (!node) return '';
+    if (node.nodeType === Node.TEXT_NODE) {
+      return node.nodeValue || '';
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return '';
+
+    const tag = node.tagName.toLowerCase();
+    if (['script', 'style', 'svg', 'button'].includes(tag)) return '';
+
+    if (tag === 'img') {
+      const src = node.getAttribute('src') || '';
+      const alt = node.getAttribute('alt') || '';
+      if (src.includes('emoji')) return alt;
+      return src ? `\n\n![${alt}](${src})\n\n` : '';
+    }
+
+    if (tag === 'br') return '\n';
+
+    const childrenMd = Array.from(node.childNodes).map(nodeToMarkdown).join('');
+
+    if (tag === 'a') {
+      const href = node.getAttribute('href') || '';
+      const fullHref = href.startsWith('/') ? `${location.origin}${href}` : href;
+      const text = childrenMd.trim();
+      if (!fullHref || !text) return text;
+      return `[${text}](${fullHref})`;
+    }
+    if (tag === 'strong' || tag === 'b') return childrenMd.trim() ? `**${childrenMd.trim()}**` : '';
+    if (tag === 'em' || tag === 'i') return childrenMd.trim() ? `*${childrenMd.trim()}*` : '';
+    if (tag === 'code' && node.parentElement?.tagName.toLowerCase() !== 'pre') {
+      return `\`${childrenMd.trim()}\``;
+    }
+    if (tag === 'pre') {
+      return `\n\n\`\`\`\n${node.innerText.trim()}\n\`\`\`\n\n`;
+    }
+    if (tag === 'h1') return `\n\n# ${childrenMd.trim()}\n\n`;
+    if (tag === 'h2') return `\n\n## ${childrenMd.trim()}\n\n`;
+    if (tag === 'h3') return `\n\n### ${childrenMd.trim()}\n\n`;
+    if (tag === 'blockquote') {
+      const lines = childrenMd
+        .trim()
+        .split('\n')
+        .map((l) => `> ${l}`)
+        .join('\n');
+      return `\n\n${lines}\n\n`;
+    }
+    if (tag === 'li') return `- ${childrenMd.trim()}\n`;
+    if (tag === 'ul' || tag === 'ol') return `\n\n${childrenMd.trim()}\n\n`;
+    if (tag === 'p' || node.getAttribute('data-block') === 'true') {
+      return `${childrenMd.trim()}\n\n`;
+    }
+    return childrenMd;
+  }
+
+  function exportCurrentMarkdown() {
+    const article = findArticleContainer();
+    const focal = findFocalTweet();
+    const parts = [];
+
+    const titleEl = document.querySelector('[data-testid="twitter-article-title"]');
+    if (titleEl && titleEl.textContent.trim()) {
+      parts.push(`# ${titleEl.textContent.trim()}`);
+    }
+
+    if (article) {
+      const rich =
+        article.querySelector('[data-testid="twitterArticleRichTextView"]') ||
+        article.querySelector('[data-testid="longformRichTextComponent"]') ||
+        article;
+      parts.push(nodeToMarkdown(rich));
+    } else if (focal) {
+      const tweetText = focal.querySelector('[data-testid="tweetText"]');
+      if (tweetText) parts.push(nodeToMarkdown(tweetText));
+
+      const imgs = Array.from(focal.querySelectorAll('[data-testid="tweetPhoto"] img'));
+      imgs.forEach((img) => {
+        if (img.src) parts.push(`![](${img.src})`);
+      });
+
+      const quote = focal.querySelector('[data-testid="quoteTweet"]');
+      if (quote) {
+        const qtText = quote.innerText.trim().split('\n').map((l) => `> ${l}`).join('\n');
+        if (qtText) parts.push(qtText);
+      }
+    }
+
+    const md = parts
+      .join('\n\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+
+    if (!md) {
+      showToast('未检测到可导出的正文内容');
+      return;
+    }
+
+    try {
+      if (typeof GM_setClipboard === 'function') {
+        GM_setClipboard(md, 'text');
+      } else if (navigator.clipboard) {
+        navigator.clipboard.writeText(md);
+      }
+      showToast(`已复制净版 Markdown（${md.length} 字符）`);
+    } catch (_) {
+      showToast('复制失败，请检查剪贴板权限');
+    }
+  }
+
+  // ============================================================================
+  // Smooth Image Lightbox (C4)
+  // ============================================================================
+
+  const lbState = { scale: 1, tx: 0, ty: 0, dragging: false, startX: 0, startY: 0 };
+
+  function ensureLightbox() {
+    let lb = document.getElementById('xlr-lightbox');
+    if (lb) return lb;
+
+    lb = document.createElement('div');
+    lb.id = 'xlr-lightbox';
+    lb.innerHTML = `<img alt="Preview" /><div id="xlr-lightbox-hint">滚轮缩放 · 拖拽平移 · 双击复原 · Esc 关闭</div>`;
+
+    const img = lb.querySelector('img');
+    const applyTransform = () => {
+      img.style.transform = `translate(${lbState.tx}px, ${lbState.ty}px) scale(${lbState.scale})`;
+    };
+
+    lb.addEventListener('click', (e) => {
+      if (e.target === lb) closeLightbox();
+    });
+
+    lb.addEventListener(
+      'wheel',
+      (e) => {
+        if (!state.lightboxOpen) return;
+        e.preventDefault();
+        const factor = e.deltaY < 0 ? 1.15 : 0.87;
+        lbState.scale = Math.min(4.5, Math.max(0.5, lbState.scale * factor));
+        applyTransform();
+      },
+      { passive: false }
+    );
+
+    img.addEventListener('dblclick', () => {
+      lbState.scale = 1;
+      lbState.tx = 0;
+      lbState.ty = 0;
+      applyTransform();
+    });
+
+    img.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      lbState.dragging = true;
+      lbState.startX = e.clientX - lbState.tx;
+      lbState.startY = e.clientY - lbState.ty;
+    });
+
+    window.addEventListener('mousemove', (e) => {
+      if (!lbState.dragging) return;
+      lbState.tx = e.clientX - lbState.startX;
+      lbState.ty = e.clientY - lbState.startY;
+      applyTransform();
+    });
+
+    window.addEventListener('mouseup', () => {
+      lbState.dragging = false;
+    });
+
+    document.body.appendChild(lb);
+    return lb;
+  }
+
+  function openLightbox(src) {
+    const lb = ensureLightbox();
+    const img = lb.querySelector('img');
+    let highSrc = src;
+    try {
+      const u = new URL(src);
+      if (u.hostname.includes('twimg.com') && u.searchParams.has('name')) {
+        u.searchParams.set('name', 'large');
+        highSrc = u.toString();
+      }
+    } catch (_) {
+      // keep original
+    }
+    lbState.scale = 1;
+    lbState.tx = 0;
+    lbState.ty = 0;
+    img.style.transform = 'translate(0px, 0px) scale(1)';
+    img.src = highSrc;
+    lb.classList.add('xlr-open');
+    state.lightboxOpen = true;
+  }
+
+  function closeLightbox() {
+    const lb = document.getElementById('xlr-lightbox');
+    if (lb) lb.classList.remove('xlr-open');
+    state.lightboxOpen = false;
+  }
+
+  document.addEventListener(
+    'click',
+    (e) => {
+      if (!state.active || !settings.enableLightbox) return;
+      const img = e.target.closest('img');
+      if (!img) return;
+      const inArticle = img.closest('[data-testid="twitterArticleReadView"]');
+      const inFocalPhoto = img.closest('.xlr-focal-tweet [data-testid="tweetPhoto"]');
+      if (!inArticle && !inFocalPhoto) return;
+      if (img.src.includes('emoji') || img.width < 80) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+      openLightbox(img.src);
+    },
+    true
+  );
+
+  // ============================================================================
+  // Settings Drawer UI
+  // ============================================================================
+
+  function ensureSettingsDrawer() {
+    if (document.getElementById('xlr-settings-drawer')) return;
+
+    const backdrop = document.createElement('div');
+    backdrop.id = 'xlr-settings-backdrop';
+    backdrop.addEventListener('click', () => toggleSettingsDrawer(false));
+
+    const drawer = document.createElement('div');
+    drawer.id = 'xlr-settings-drawer';
+    drawer.innerHTML = `
+      <div class="xlr-drawer-head">
+        <h3>X Longform Reader <span>v26.1228.1</span></h3>
+        <button type="button" class="xlr-drawer-close" aria-label="关闭">✕</button>
+      </div>
+      <div class="xlr-drawer-body">
+        <div class="xlr-group">
+          <div class="xlr-group-title">触发与布局</div>
+          <div class="xlr-row">
+            <label for="xlr-opt-autoEnable">进入长文页自动开启</label>
+            <input id="xlr-opt-autoEnable" class="xlr-switch" type="checkbox" data-key="autoEnable" />
+          </div>
+          <div class="xlr-row">
+            <label for="xlr-opt-optimizeLongPosts">同时优化普通长推文</label>
+            <input id="xlr-opt-optimizeLongPosts" class="xlr-switch" type="checkbox" data-key="optimizeLongPosts" />
+          </div>
+          <div class="xlr-row">
+            <label for="xlr-opt-paperTheme">低疲劳纸感柔化配色</label>
+            <input id="xlr-opt-paperTheme" class="xlr-switch" type="checkbox" data-key="paperTheme" />
+          </div>
+          <div class="xlr-row">
+            <label for="xlr-opt-wideMedia">宽图与代码块适度破栏</label>
+            <input id="xlr-opt-wideMedia" class="xlr-switch" type="checkbox" data-key="wideMedia" />
+          </div>
+        </div>
+
+        <div class="xlr-group">
+          <div class="xlr-group-title">排版参数（Cuvii 原则）</div>
+          <div class="xlr-slider-row">
+            <div class="xlr-slider-top"><span>字号</span><span class="xlr-slider-val" data-val="fontSize"></span></div>
+            <input type="range" min="14" max="24" step="1" data-key="fontSize" />
+          </div>
+          <div class="xlr-slider-row">
+            <div class="xlr-slider-top"><span>正文行宽（ic 汉字数）</span><span class="xlr-slider-val" data-val="measure"></span></div>
+            <input type="range" min="30" max="56" step="1" data-key="measure" />
+          </div>
+          <div class="xlr-slider-row">
+            <div class="xlr-slider-top"><span>相对行高</span><span class="xlr-slider-val" data-val="lineHeight"></span></div>
+            <input type="range" min="1.4" max="2.2" step="0.04" data-key="lineHeight" />
+          </div>
+          <div class="xlr-slider-row">
+            <div class="xlr-slider-top"><span>正文字重</span><span class="xlr-slider-val" data-val="fontWeight"></span></div>
+            <input type="range" min="350" max="550" step="10" data-key="fontWeight" />
+          </div>
+          <div class="xlr-slider-row">
+            <div class="xlr-slider-top"><span>段落间距</span><span class="xlr-slider-val" data-val="paraGap"></span></div>
+            <input type="range" min="0.6" max="2.0" step="0.05" data-key="paraGap" />
+          </div>
+        </div>
+
+        <div class="xlr-group">
+          <div class="xlr-group-title">字体栈</div>
+          <select class="xlr-select" data-key="fontPreset">
+            <option value="sans">无衬线 · 现代清透（Inter + 苹方/思源黑）</option>
+            <option value="serif">衬线体 · 纸书质感（Newsreader + 思源宋）</option>
+            <option value="system">系统默认字体</option>
+          </select>
+          <input class="xlr-input" type="text" data-key="customLatinFont" placeholder="自定义西文字体（留空使用预设）" />
+          <input class="xlr-input" type="text" data-key="customCjkFont" placeholder="自定义中文字体（留空使用预设）" />
+          <input class="xlr-input" type="text" data-key="customMonoFont" placeholder="自定义等宽字体（留空使用预设）" />
+        </div>
+
+        <div class="xlr-group">
+          <div class="xlr-group-title">沉浸与辅助扩展</div>
+          <div class="xlr-row">
+            <label for="xlr-opt-showToc">右侧悬浮自动目录（TOC）</label>
+            <input id="xlr-opt-showToc" class="xlr-switch" type="checkbox" data-key="showToc" />
+          </div>
+          <div class="xlr-row">
+            <label for="xlr-opt-showProgressBar">顶部极细阅读进度条</label>
+            <input id="xlr-opt-showProgressBar" class="xlr-switch" type="checkbox" data-key="showProgressBar" />
+          </div>
+          <div class="xlr-row">
+            <label for="xlr-opt-showReadingMeta">显示字数与预计阅读时长</label>
+            <input id="xlr-opt-showReadingMeta" class="xlr-switch" type="checkbox" data-key="showReadingMeta" />
+          </div>
+          <div class="xlr-row">
+            <label for="xlr-opt-autoHideHeader">向下滚动自动隐藏顶栏</label>
+            <input id="xlr-opt-autoHideHeader" class="xlr-switch" type="checkbox" data-key="autoHideHeader" />
+          </div>
+          <div class="xlr-row">
+            <label for="xlr-opt-focusMode">段落聚焦模式（悬停高亮）</label>
+            <input id="xlr-opt-focusMode" class="xlr-switch" type="checkbox" data-key="focusMode" />
+          </div>
+          <div class="xlr-row">
+            <label for="xlr-opt-collapseComments">默认折叠文末评论区</label>
+            <input id="xlr-opt-collapseComments" class="xlr-switch" type="checkbox" data-key="collapseComments" />
+          </div>
+          <div class="xlr-row">
+            <label for="xlr-opt-rememberProgress">断点续读进度记忆</label>
+            <input id="xlr-opt-rememberProgress" class="xlr-switch" type="checkbox" data-key="rememberProgress" />
+          </div>
+          <div class="xlr-row">
+            <label for="xlr-opt-enableLightbox">顺滑灯箱看图（缩放/拖拽）</label>
+            <input id="xlr-opt-enableLightbox" class="xlr-switch" type="checkbox" data-key="enableLightbox" />
+          </div>
+          <div class="xlr-row">
+            <label for="xlr-opt-enableShortcuts">键盘快捷键（Alt+R / [ / ] / T）</label>
+            <input id="xlr-opt-enableShortcuts" class="xlr-switch" type="checkbox" data-key="enableShortcuts" />
+          </div>
+        </div>
+      </div>
+      <div class="xlr-drawer-foot">
+        <span>Alt+R 开关 · Alt+, 设置</span>
+        <button type="button" class="xlr-reset-btn">恢复默认</button>
+      </div>
+    `;
+
+    drawer.querySelector('.xlr-drawer-close').addEventListener('click', () => toggleSettingsDrawer(false));
+
+    drawer.querySelector('.xlr-reset-btn').addEventListener('click', () => {
+      settings = { ...DEFAULT_SETTINGS };
+      saveSettings();
+      syncDrawerInputs();
+      applySettingsToDom();
+      enhanceCurrentPage();
+      showToast('已恢复默认排版设置');
+    });
+
+    drawer.addEventListener('input', (e) => {
+      const target = e.target;
+      const key = target.dataset.key;
+      if (!key) return;
+      if (target.type === 'checkbox') {
+        settings[key] = target.checked;
+      } else if (target.type === 'range') {
+        settings[key] = Number(target.value);
+      } else {
+        settings[key] = target.value;
+      }
+      saveSettings();
+      syncDrawerLabels();
+      applySettingsToDom();
+      if (['showToc', 'showReadingMeta', 'collapseComments'].includes(key)) {
+        enhanceCurrentPage();
+      }
+    });
+
+    document.body.appendChild(backdrop);
+    document.body.appendChild(drawer);
+    syncDrawerInputs();
+  }
+
+  function syncDrawerLabels() {
+    const drawer = document.getElementById('xlr-settings-drawer');
+    if (!drawer) return;
+    const map = {
+      fontSize: `${settings.fontSize}px`,
+      measure: `${settings.measure}ic`,
+      lineHeight: `${settings.lineHeight.toFixed(2)}×`,
+      fontWeight: `${settings.fontWeight}`,
+      paraGap: `${settings.paraGap.toFixed(2)}em`,
+    };
+    Object.entries(map).forEach(([k, v]) => {
+      const el = drawer.querySelector(`[data-val="${k}"]`);
+      if (el) el.textContent = v;
+    });
+  }
+
+  function syncDrawerInputs() {
+    const drawer = document.getElementById('xlr-settings-drawer');
+    if (!drawer) return;
+    drawer.querySelectorAll('[data-key]').forEach((el) => {
+      const key = el.dataset.key;
+      if (el.type === 'checkbox') el.checked = Boolean(settings[key]);
+      else el.value = settings[key] ?? '';
+    });
+    syncDrawerLabels();
+  }
+
+  function toggleSettingsDrawer(force) {
+    ensureSettingsDrawer();
+    const next = typeof force === 'boolean' ? force : !state.settingsOpen;
+    state.settingsOpen = next;
+    document.getElementById('xlr-settings-backdrop')?.classList.toggle('xlr-open', next);
+    document.getElementById('xlr-settings-drawer')?.classList.toggle('xlr-open', next);
+    if (next) syncDrawerInputs();
+  }
+
+  // ============================================================================
+  // Keyboard Shortcuts (C2)
+  // ============================================================================
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      if (state.lightboxOpen) {
+        closeLightbox();
+        return;
+      }
+      if (state.settingsOpen) {
+        toggleSettingsDrawer(false);
+        return;
+      }
+    }
+
+    if (!settings.enableShortcuts) return;
+    const tag = (e.target?.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || e.target?.isContentEditable) return;
+
+    if (e.altKey && (e.key === 'r' || e.key === 'R')) {
+      e.preventDefault();
+      toggleReadingMode();
+    } else if (e.altKey && e.key === ',') {
+      e.preventDefault();
+      toggleSettingsDrawer();
+    } else if (state.active && !e.altKey && !e.ctrlKey && !e.metaKey) {
+      if (e.key === '[') {
+        settings.fontSize = Math.max(14, settings.fontSize - 1);
+        saveSettings();
+        applySettingsToDom();
+        syncDrawerInputs();
+        showToast(`字号：${settings.fontSize}px`, '', null, 1200);
+      } else if (e.key === ']') {
+        settings.fontSize = Math.min(24, settings.fontSize + 1);
+        saveSettings();
+        applySettingsToDom();
+        syncDrawerInputs();
+        showToast(`字号：${settings.fontSize}px`, '', null, 1200);
+      } else if (e.key === 't' || e.key === 'T') {
+        toggleTocVisibility();
+      }
+    }
+  });
+
+  // ============================================================================
+  // Lifecycle & SPA Observer
+  // ============================================================================
+
+  function markFocalTweet() {
+    document.querySelectorAll('.xlr-focal-tweet').forEach((el) => el.classList.remove('xlr-focal-tweet'));
+    if (!state.active) return;
+    const focal = findFocalTweet();
+    if (focal) focal.classList.add('xlr-focal-tweet');
+  }
+
+  function cleanupPageEnhancements() {
+    document.getElementById('xlr-meta-bar')?.remove();
+    document.getElementById('xlr-comments-bar')?.remove();
+    document.querySelectorAll('.xlr-reply-hidden').forEach((el) => el.classList.remove('xlr-reply-hidden'));
+    document.querySelectorAll('.xlr-focal-tweet').forEach((el) => el.classList.remove('xlr-focal-tweet'));
+    const toc = document.getElementById('xlr-toc');
+    if (toc) toc.innerHTML = '';
+    state.tocItems = [];
+    applySettingsToDom();
+  }
+
+  function enhanceCurrentPage() {
+    if (!state.active) {
+      cleanupPageEnhancements();
+      return;
+    }
+    ensureLeftSearchBox();
+    ensureProgressBar();
+    markFocalTweet();
+    renderReadingMeta();
+    buildToc();
+    applyCommentCollapse();
+    checkAndOfferResume();
+  }
+
+  let evaluateTimer = null;
+  function scheduleEvaluate(delay = 220) {
+    clearTimeout(evaluateTimer);
+    evaluateTimer = setTimeout(evaluatePage, delay);
+  }
+
+  function evaluatePage() {
+    const newUrl = location.href;
+    const newKey = getPageKey(newUrl);
+    if (newKey !== state.pageKey) {
+      state.url = newUrl;
+      state.pageKey = newKey;
+      state.tocHiddenTemp = false;
+      state.commentsExpanded = false;
+      state.progressRestoredFor = null;
+      state.headerHidden = false;
+      document.documentElement.classList.remove('xlr-header-hidden');
+    }
+
+    state.pageKind = detectPageKind();
+    const nextActive = shouldActivate();
+    const changed = nextActive !== state.active;
+    state.active = nextActive;
+
+    applySettingsToDom();
+    if (state.active) {
+      enhanceCurrentPage();
+    } else if (changed) {
+      cleanupPageEnhancements();
+    }
+  }
+
+  function hookHistory() {
+    const wrap = (fn) =>
+      function (...args) {
+        const ret = fn.apply(this, args);
+        scheduleEvaluate(260);
+        return ret;
+      };
+    history.pushState = wrap(history.pushState);
+    history.replaceState = wrap(history.replaceState);
+    window.addEventListener('popstate', () => scheduleEvaluate(260));
+  }
+
+  function init() {
+    hookHistory();
+    ensureToolbar();
+    ensureProgressBar();
+    window.addEventListener('scroll', onScroll, { passive: true });
+
+    const observer = new MutationObserver(() => {
+      if (isCandidateUrl()) {
+        scheduleEvaluate(350);
+      } else if (state.active) {
+        scheduleEvaluate(120);
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+
+    if (typeof GM_registerMenuCommand === 'function') {
+      GM_registerMenuCommand('切换沉浸阅读模式 (Alt+R)', toggleReadingMode);
+      GM_registerMenuCommand('打开排版设置面板 (Alt+,)', () => toggleSettingsDrawer(true));
+      GM_registerMenuCommand('复制当前文章 Markdown', exportCurrentMarkdown);
+    }
+
+    evaluatePage();
+  }
+
+  init();
+})();
