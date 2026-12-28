@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X Longform Reader
 // @namespace    https://github.com/itsfengfeng/tampermonkey-scripts
-// @version      26.1228.4
+// @version      26.1228.5
 // @description  专为 X (Twitter) 桌面端长文与长推文打造的现代排版与沉浸阅读增强脚本（遵循 Cuvii Web 字体排版原则）
 // @author       itsfengfeng
 // @match        https://x.com/*
@@ -22,7 +22,7 @@
 (() => {
   'use strict';
 
-  const VERSION = 'v26.1228.4';
+  const VERSION = 'v26.1228.5';
 
   const STORAGE_KEYS = {
     SETTINGS: 'xlr_settings_v2',
@@ -90,6 +90,8 @@
     rememberProgress: true,
     enableLightbox: true,
     enableShortcuts: true,
+    zenMode: false,
+    enableSelectionPopover: true,
   };
 
   let settings = loadSettings();
@@ -260,7 +262,13 @@
         ? outerGrid.children[0]
         : null;
     const leftRail = leftRailCol?.firstElementChild || leftRailCol || null;
-    const stickyHeader = main.querySelector('.x-page-head') || null;
+    // X 新版顶栏类名实测为 x-page-header-surface（旧代码误写 .x-page-head 永远命中不了）
+    const stickyHeader =
+      main.querySelector('.x-page-header-surface, [class*="x-page-header"]') ||
+      Array.from(main.querySelectorAll('div')).find(
+        (el) => getComputedStyle(el).position === 'sticky' && el.getBoundingClientRect().top <= 8
+      ) ||
+      null;
     const timelineWrap =
       main.querySelector('section ul')?.parentElement ||
       main.querySelector('[class*="--x-timeline-max-width"]') ||
@@ -274,6 +282,8 @@
       mainGrid,
       aside,
       shell,
+      outerGrid,
+      leftRailCol,
       leftRail,
       stickyHeader,
       timelineWrap,
@@ -457,6 +467,40 @@
       --xlr-shadow: 0 8px 30px rgba(0, 0, 0, 0.45);
     }
 
+    /* ============ X Native Semantic Variable Takeover (Anti-Bleed) ============
+       X 新版 Tailwind 语义类（text-primary/bg-modal/border-normal 等）最终都读
+       --x-* 变量。把这组变量整体映射到阅读主题变量上，深色主题下顶栏标题、
+       作者名、时间戳、发帖按钮、引用卡、评论区就不会再出现黑字压暗底的穿透。 */
+    html.xlr-active.xlr-themed.xlr-palette-dim,
+    html.xlr-active.xlr-themed.xlr-palette-dark,
+    html.xlr-active.xlr-themed.xlr-palette-sepia,
+    html.xlr-active.xlr-themed.xlr-palette-mint,
+    html.xlr-active.xlr-themed.xlr-palette-midnight {
+      /* X 的 --x-* 变量定义带 !important，普通声明压不过去，必须同样加 !important。
+         作用域限定激活+已主题化：阅读模式关闭时 --xlr-* 仍可供工具栏使用，
+         但 --x-* 必须原样归还 X，否则主页等页面会被主题变量染色污染。 */
+      --x-fg-primary: var(--xlr-fg) !important;
+      --x-fg-secondary: var(--xlr-muted) !important;
+      --x-bg-primary: var(--xlr-bg) !important;
+      --x-bg-secondary: var(--xlr-surface) !important;
+      --x-bg-modal: var(--xlr-bg) !important;
+      --x-border-normal: var(--xlr-border) !important;
+      --x-border-divider: var(--xlr-border) !important;
+      --x-border-hover: var(--xlr-border) !important;
+      --x-border-media: var(--xlr-border) !important;
+      --x-btn-primary: var(--xlr-accent) !important;
+      --x-btn-primary-hover: var(--xlr-accent) !important;
+      --x-btn-primary-pressed: var(--xlr-accent) !important;
+      --x-btn-secondary: var(--xlr-surface) !important;
+      --x-btn-secondary-hover: var(--xlr-surface-hover) !important;
+      --x-btn-secondary-pressed: var(--xlr-surface-hover) !important;
+    }
+    html.xlr-active.xlr-themed.xlr-palette-dim,
+    html.xlr-active.xlr-themed.xlr-palette-dark,
+    html.xlr-active.xlr-themed.xlr-palette-midnight {
+      color-scheme: dark;
+    }
+
     /* ==================== Unlock New X Timeline Width Variable ==================== */
     html.xlr-active {
       --x-timeline-max-width: calc(var(--xlr-measure-px) + 64px) !important;
@@ -481,6 +525,11 @@
       backdrop-filter: blur(12px) !important;
       -webkit-backdrop-filter: blur(12px) !important;
       border-bottom-color: var(--xlr-border) !important;
+      color: var(--xlr-fg) !important;
+    }
+    /* 引用卡内链接跟随主题（原生链接色在深色底上对比不足时兜底） */
+    html.xlr-active.xlr-themed .xlr-quote-card a {
+      color: var(--xlr-link) !important;
     }
 
     /* ==================== Layout: Keep Left, Expand Middle + Right ==================== */
@@ -620,8 +669,47 @@
     }
 
     /* Optional First-Line Indent (Chinese essay style) */
-    html.xlr-active.xlr-indent .xlr-focal-article .x-article-body p {
+    html.xlr-active.xlr-indent .xlr-focal-article .x-article-body p,
+    html.xlr-active.xlr-indent .xlr-focal-article .xlr-prose-para,
+    html.xlr-active.xlr-indent .xlr-lp-para {
       text-indent: 2em !important;
+    }
+
+    /* Long-post virtual paragraphs (whitespace-pre-wrap 无 <p> 时的安全分段) */
+    html.xlr-active .xlr-lp-para {
+      display: block !important;
+      margin-top: 0 !important;
+      margin-bottom: var(--xlr-para-gap) !important;
+      white-space: pre-wrap;
+      overflow-wrap: break-word;
+    }
+    html.xlr-active .xlr-lp-para:last-child {
+      margin-bottom: 0 !important;
+    }
+    html.xlr-active.xlr-focus-mode .xlr-lp-para {
+      opacity: 0.36 !important;
+      transition: opacity 0.16s ease !important;
+    }
+    html.xlr-active.xlr-focus-mode .xlr-lp-para:hover {
+      opacity: 1 !important;
+    }
+
+    /* Zen Mode: 收起左侧栏整列（搜索框在栏内一并收起）。
+       注意：外层网格第一轨为 auto，空轨仍会被内容撑开，且主列带 col-start-2，
+       必须显式收成单列并把子项钉回第 1 列，否则正文会被挤到右侧窄条。 */
+    html.xlr-active.xlr-zen .xlr-left-rail,
+    html.xlr-active.xlr-zen .xlr-left-col {
+      display: none !important;
+    }
+    html.xlr-active.xlr-zen .xlr-outer {
+      grid-template-columns: minmax(0, 1fr) !important;
+      justify-content: stretch !important;
+    }
+    html.xlr-active.xlr-zen .xlr-outer > * {
+      grid-column: 1 !important;
+    }
+    html.xlr-active.xlr-zen [data-testid="sidebarColumn"] {
+      display: none !important;
     }
 
     /* Lists */
@@ -1040,8 +1128,8 @@
     #xlr-settings-backdrop {
       position: fixed;
       inset: 0;
-      background: rgba(0, 0, 0, 0.28);
-      backdrop-filter: blur(2px);
+      /* 无暗幕：打开设置时正文保持完全可见，拖动滑块可实时肉眼预览变化 */
+      background: transparent;
       z-index: 99960;
       display: none;
     }
@@ -1391,6 +1479,82 @@
       pointer-events: none;
       font-family: var(--xlr-font-latin), var(--xlr-font-cjk), sans-serif;
     }
+    .xlr-lb-nav {
+      position: fixed;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      background: rgba(20, 24, 32, 0.65);
+      color: #fff;
+      font-size: 20px;
+      line-height: 1;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 2;
+      transition: background 0.15s ease;
+    }
+    .xlr-lb-nav:hover { background: rgba(20, 24, 32, 0.9); }
+    .xlr-lb-prev { left: 20px; }
+    .xlr-lb-next { right: 20px; }
+    .xlr-lb-bar {
+      position: fixed;
+      bottom: 52px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      color: rgba(255, 255, 255, 0.9);
+      font-size: 12.5px;
+      font-family: var(--xlr-font-latin), var(--xlr-font-cjk), sans-serif;
+      font-variant-numeric: tabular-nums;
+      z-index: 2;
+    }
+    .xlr-lb-bar a {
+      color: #fff;
+      background: rgba(20, 24, 32, 0.65);
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      padding: 4px 12px;
+      border-radius: 999px;
+      text-decoration: none;
+    }
+    .xlr-lb-bar a:hover { background: rgba(20, 24, 32, 0.9); }
+
+    /* ==================== Selection Popover (划词微浮窗) ==================== */
+    #xlr-selpop {
+      position: fixed;
+      z-index: 99980;
+      display: none;
+      align-items: center;
+      gap: 2px;
+      padding: 3px;
+      border-radius: 999px;
+      background: var(--xlr-fg);
+      color: var(--xlr-bg);
+      box-shadow: var(--xlr-shadow);
+      font-family: var(--xlr-font-latin), var(--xlr-font-cjk), sans-serif;
+      font-size: 12.5px;
+      transform: translate(-50%, -130%);
+      white-space: nowrap;
+    }
+    #xlr-selpop.xlr-show { display: inline-flex; }
+    #xlr-selpop button {
+      border: none;
+      background: transparent;
+      color: inherit;
+      padding: 5px 11px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      cursor: pointer;
+    }
+    #xlr-selpop button:hover {
+      background: color-mix(in srgb, var(--xlr-bg) 18%, transparent);
+    }
   `);
 
   // ============================================================================
@@ -1401,12 +1565,99 @@
     if (el && !el.classList.contains(cls)) el.classList.add(cls);
   }
 
+  // ============================================================================
+  // Long-Post Virtual Paragraphs
+  // X 长推文只有单个 whitespace-pre-wrap 容器（段落间是空行，内部是单个换行），
+  // 没有 <p> 可挂样式。这里仅在阅读模式激活时，把容器子节点按空行切成
+  // span.xlr-lp-para（移动原节点、不复制文本），停用/切页时无损还原；
+  // 若 X 已重渲染导致文本签名变化，则只展平我们的 span 保留新文本。
+  // ============================================================================
+
+  const lpOriginals = new WeakMap();
+
+  function unwrapLongpostLead(el) {
+    if (!el || !el.classList?.contains('xlr-lp-wrapped')) return;
+    const saved = lpOriginals.get(el);
+    const spans = Array.from(el.querySelectorAll('.xlr-lp-para'));
+    el.classList.remove('xlr-lp-wrapped');
+    delete el.dataset.xlrLpSig;
+    if (saved && saved.wrappedText === el.textContent) {
+      saved.container.replaceChildren(...saved.nodes);
+    } else {
+      for (const sp of spans) sp.replaceWith(...sp.childNodes);
+    }
+    lpOriginals.delete(el);
+  }
+
+  // X 长推文文本常外包一两层单子 span（如 div.whitespace-pre-wrap > span > text），
+  // 沿单子元素链钻到最里层文本容器再分段，否则整篇只有一个元素节点切不开。
+  function lpTextContainer(el) {
+    let node = el;
+    while (
+      node.childNodes.length === 1 &&
+      node.firstElementChild &&
+      node.firstElementChild.childNodes.length > 0
+    ) {
+      node = node.firstElementChild;
+    }
+    return node;
+  }
+
+  function wrapLongpostLead(el) {
+    if (!el || el.classList.contains('xlr-lp-wrapped') || el.classList.contains('xlr-quote-card')) return;
+    if (el.querySelector('p, [data-block="true"]')) return;
+    const rawText = el.textContent || '';
+    if (!/\n/.test(rawText) || rawText.trim().length < 40) return;
+
+    const sig = `${rawText.length}:${rawText.slice(0, 80)}`;
+    if (el.dataset.xlrLpSig === sig) return;
+
+    const container = lpTextContainer(el);
+    const originalNodes = Array.from(container.childNodes);
+    const segments = [];
+    let current = [];
+    const pushText = (text) => {
+      // 空行（含仅空白行）为段落边界；段内单换行保留在段内文本里
+      const parts = text.split(/\n[ \t]*\n+/);
+      parts.forEach((part, i) => {
+        if (i > 0) {
+          segments.push(current);
+          current = [];
+        }
+        if (part) current.push(document.createTextNode(part));
+      });
+    };
+    for (const node of originalNodes) {
+      if (node.nodeType === Node.TEXT_NODE) pushText(node.nodeValue || '');
+      else current.push(node);
+    }
+    segments.push(current);
+
+    const nonEmpty = segments.filter((seg) => seg.some((n) => (n.textContent || '').trim()));
+    if (nonEmpty.length < 2) return;
+
+    el.dataset.xlrLpSig = sig;
+    el.classList.add('xlr-lp-wrapped');
+    const frag = document.createDocumentFragment();
+    for (const seg of nonEmpty) {
+      const span = document.createElement('span');
+      span.className = 'xlr-lp-para';
+      seg.forEach((n) => span.appendChild(n));
+      frag.appendChild(span);
+    }
+    container.replaceChildren(frag);
+    lpOriginals.set(el, { container, nodes: originalNodes, wrappedText: el.textContent });
+  }
+
   function clearLayoutMarkers() {
+    document.querySelectorAll('.xlr-lp-wrapped').forEach((el) => unwrapLongpostLead(el));
     const classes = [
       'xlr-main',
       'xlr-main-grid',
       'xlr-aside',
       'xlr-shell',
+      'xlr-outer',
+      'xlr-left-col',
       'xlr-left-rail',
       'xlr-sticky-header',
       'xlr-timeline-wrap',
@@ -1462,7 +1713,9 @@
     addClassOnce(layout.mainGrid, 'xlr-main-grid');
     addClassOnce(layout.aside, 'xlr-aside');
     addClassOnce(layout.shell, 'xlr-shell');
+    addClassOnce(layout.outerGrid, 'xlr-outer');
     addClassOnce(layout.leftRail, 'xlr-left-rail');
+    addClassOnce(layout.leftRailCol, 'xlr-left-col');
     addClassOnce(layout.stickyHeader, 'xlr-sticky-header');
     addClassOnce(layout.timelineWrap, 'xlr-timeline-wrap');
     addClassOnce(layout.floatingDock, 'xlr-floating-dock');
@@ -1493,6 +1746,14 @@
             el.classList.add('xlr-prose-para');
           }
         }
+      }
+
+      // 长推文无 <p>：把纯文本容器安全切成虚拟段落，段落间距/聚焦/缩进才生效
+      if (state.pageKind === 'longpost') {
+        focal.querySelectorAll('[data-testid="tweetText"], .whitespace-pre-wrap').forEach((el) => {
+          if (el.closest('.xlr-quote-card') || el.closest('button') || el.closest('nav')) return;
+          if ((el.textContent || '').trim().length >= 40) wrapLongpostLead(el);
+        });
       }
 
       enhanceCodeBlocks(focal);
@@ -1556,6 +1817,7 @@
     root.classList.toggle('xlr-indent', settings.firstLineIndent);
     root.classList.toggle('xlr-wide-media', settings.wideMedia);
     root.classList.toggle('xlr-focus-mode', settings.focusMode);
+    root.classList.toggle('xlr-zen', Boolean(settings.zenMode) && state.active);
     root.classList.toggle('xlr-hide-dock', settings.hideFloatingWidgets);
     root.classList.toggle('xlr-show-progress', settings.showProgressBar);
     root.classList.toggle('xlr-lightbox-on', settings.enableLightbox);
@@ -1610,7 +1872,19 @@
   function ensureLeftSearchBox(layout) {
     const rail = layout?.leftRail || document.querySelector('.xlr-left-rail') || document.querySelector('header[role="banner"]');
     if (!rail) return;
-    if (document.getElementById('xlr-left-search')) return;
+    const existing = document.getElementById('xlr-left-search');
+    if (existing) {
+      // X/React 重渲染可能把搜索框挪到 Logo 前或换掉左栏容器：位置不对就归位
+      const logo = rail.querySelector(':scope > h1');
+      const correctlyPlaced =
+        existing.parentElement === rail && logo && existing.previousElementSibling === logo;
+      if (!correctlyPlaced) {
+        if (logo && logo.nextSibling) rail.insertBefore(existing, logo.nextSibling);
+        else if (logo) rail.appendChild(existing);
+        else rail.prepend(existing);
+      }
+      return;
+    }
 
     const wrap = document.createElement('div');
     wrap.id = 'xlr-left-search';
@@ -1664,6 +1938,7 @@
       <button type="button" data-act="copy-md" title="复制净版 Markdown">复制 MD</button>
       <button type="button" data-act="top" class="xlr-icon-btn" title="回到顶部" style="display:none;">↑</button>
       <button type="button" data-act="toc" class="xlr-icon-btn" title="显示/隐藏目录 (T)">☰</button>
+      <button type="button" data-act="zen" class="xlr-icon-btn" title="禅模式：收起左侧栏 (Z)">禅</button>
       <button type="button" data-act="settings" class="xlr-icon-btn" title="排版设置 (Alt+,)">⚙</button>
     `;
 
@@ -1675,6 +1950,7 @@
       else if (act === 'copy-md') exportCurrentMarkdown();
       else if (act === 'top') window.scrollTo({ top: 0, behavior: 'smooth' });
       else if (act === 'toc') toggleTocVisibility();
+      else if (act === 'zen') toggleZenMode();
       else if (act === 'settings') toggleSettingsDrawer();
     });
 
@@ -1695,6 +1971,11 @@
     if (tocBtn) {
       tocBtn.style.display = state.active && state.tocItems.length >= 2 ? 'inline-flex' : 'none';
     }
+    const zenBtn = bar.querySelector('button[data-act="zen"]');
+    if (zenBtn) {
+      zenBtn.style.display = state.active ? 'inline-flex' : 'none';
+      zenBtn.classList.toggle('xlr-btn-on', Boolean(settings.zenMode));
+    }
     const topBtn = bar.querySelector('button[data-act="top"]');
     if (topBtn) {
       topBtn.style.display = state.active && window.scrollY > 600 ? 'inline-flex' : 'none';
@@ -1714,6 +1995,15 @@
       cleanupPageEnhancements();
       showToast('已切回 X 原版视图');
     }
+  }
+
+  function toggleZenMode() {
+    if (!state.active) return;
+    settings.zenMode = !settings.zenMode;
+    saveSettings();
+    syncDrawerInputs();
+    applySettingsToDom();
+    showToast(settings.zenMode ? '已进入禅模式（按 Z 恢复左栏）' : '已恢复左侧导航栏', '', null, 1800);
   }
 
   function toggleTocVisibility() {
@@ -1754,7 +2044,7 @@
     }
 
     const sig = `${state.pageKey}:${state.pageKind}:${text.length}`;
-    if (existing && state.metaSignature === sig && focal.parentElement?.contains(existing)) {
+    if (existing && state.metaSignature === sig && document.contains(existing)) {
       return;
     }
     state.metaSignature = sig;
@@ -1768,7 +2058,14 @@
       <span class="xlr-meta-pill">约 ${totalUnits.toLocaleString()} 字</span>
       <span class="xlr-meta-pill">预计阅读 ${minutes} 分钟</span>
     `;
-    focal.parentElement?.insertBefore(bar, focal);
+    // 元信息栏放在正文区首段之前（长文在标题之后、长推文在作者行之后），
+    // 不再浮在作者名上方。
+    const proseRoot =
+      focal.querySelector('.x-article-body') ||
+      focal.querySelector('[data-testid="tweetText"]') ||
+      Array.from(focal.querySelectorAll('.whitespace-pre-wrap')).find((el) => !el.closest('.xlr-quote-card'));
+    const anchor = proseRoot && focal.contains(proseRoot) ? proseRoot : focal;
+    anchor.parentElement?.insertBefore(bar, anchor);
   }
 
   function buildToc(focal) {
@@ -2151,7 +2448,21 @@
   // Smooth Image Lightbox (C4)
   // ============================================================================
 
-  const lbState = { scale: 1, tx: 0, ty: 0, dragging: false, startX: 0, startY: 0 };
+  const lbState = { scale: 1, tx: 0, ty: 0, dragging: false, startX: 0, startY: 0, images: [], index: 0 };
+
+  function lbHighRes(src) {
+    let highSrc = src;
+    try {
+      const u = new URL(src);
+      if (u.hostname.includes('twimg.com') && u.searchParams.has('name')) {
+        u.searchParams.set('name', 'large');
+        highSrc = u.toString();
+      }
+    } catch (_) {
+      // keep original
+    }
+    return highSrc;
+  }
 
   function ensureLightbox() {
     let lb = document.getElementById('xlr-lightbox');
@@ -2159,7 +2470,12 @@
 
     lb = document.createElement('div');
     lb.id = 'xlr-lightbox';
-    lb.innerHTML = `<img alt="Preview" /><div id="xlr-lightbox-hint">滚轮缩放 · 拖拽平移 · 双击复原 · Esc 关闭</div>`;
+    lb.innerHTML = `
+      <img alt="Preview" />
+      <button type="button" class="xlr-lb-nav xlr-lb-prev" aria-label="上一张">‹</button>
+      <button type="button" class="xlr-lb-nav xlr-lb-next" aria-label="下一张">›</button>
+      <div class="xlr-lb-bar"><span class="xlr-lb-count"></span><a class="xlr-lb-origin" target="_blank" rel="noopener noreferrer">打开原图</a></div>
+      <div id="xlr-lightbox-hint">滚轮缩放 · 拖拽平移 · 双击复原 · ← → 切图 · Esc 关闭</div>`;
 
     const img = lb.querySelector('img');
     const applyTransform = () => {
@@ -2168,6 +2484,14 @@
 
     lb.addEventListener('click', (e) => {
       if (e.target === lb) closeLightbox();
+    });
+    lb.querySelector('.xlr-lb-prev')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      navigateLightbox(-1);
+    });
+    lb.querySelector('.xlr-lb-next')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      navigateLightbox(1);
     });
 
     lb.addEventListener(
@@ -2211,24 +2535,56 @@
     return lb;
   }
 
-  function openLightbox(src) {
+  function collectGalleryImages(focal) {
+    if (!focal) return [];
+    const seen = new Set();
+    const out = [];
+    focal.querySelectorAll('img').forEach((img) => {
+      const src = img.currentSrc || img.src || '';
+      if (!src || src.includes('emoji') || src.includes('profile_images')) return;
+      if ((img.naturalWidth || img.width || 0) < 100) return;
+      if (seen.has(src)) return;
+      seen.add(src);
+      out.push(src);
+    });
+    return out;
+  }
+
+  function renderLightboxImage() {
     const lb = ensureLightbox();
     const img = lb.querySelector('img');
-    let highSrc = src;
-    try {
-      const u = new URL(src);
-      if (u.hostname.includes('twimg.com') && u.searchParams.has('name')) {
-        u.searchParams.set('name', 'large');
-        highSrc = u.toString();
-      }
-    } catch (_) {
-      // keep original
-    }
+    const src = lbState.images[lbState.index] || '';
     lbState.scale = 1;
     lbState.tx = 0;
     lbState.ty = 0;
     img.style.transform = 'translate(0px, 0px) scale(1)';
-    img.src = highSrc;
+    img.src = lbHighRes(src);
+    const total = lbState.images.length;
+    const countEl = lb.querySelector('.xlr-lb-count');
+    if (countEl) countEl.textContent = total > 1 ? `${lbState.index + 1} / ${total}` : '';
+    const originEl = lb.querySelector('.xlr-lb-origin');
+    if (originEl) originEl.href = lbHighRes(src);
+    const showNav = total > 1;
+    lb.querySelector('.xlr-lb-prev')?.style.setProperty('display', showNav ? 'flex' : 'none');
+    lb.querySelector('.xlr-lb-next')?.style.setProperty('display', showNav ? 'flex' : 'none');
+    lb.querySelector('.xlr-lb-bar')?.style.setProperty('display', 'flex');
+  }
+
+  function navigateLightbox(dir) {
+    if (!lbState.images.length) return;
+    const next = (lbState.index + dir + lbState.images.length) % lbState.images.length;
+    lbState.index = next;
+    renderLightboxImage();
+  }
+
+  function openLightbox(src) {
+    const focal = document.querySelector('.xlr-focal-article');
+    lbState.images = collectGalleryImages(focal);
+    const found = lbState.images.indexOf(src);
+    lbState.index = found >= 0 ? found : 0;
+    if (!lbState.images.length) lbState.images = [src];
+    const lb = ensureLightbox();
+    renderLightboxImage();
     lb.classList.add('xlr-open');
     state.lightboxOpen = true;
   }
@@ -2254,6 +2610,84 @@
     },
     true
   );
+
+  // ============================================================================
+  // Selection Popover (划词微浮窗：复制纯文本 / 引用格式)
+  // ============================================================================
+
+  let selPopEl = null;
+  let selPopTimer = null;
+
+  function hideSelectionPopover() {
+    selPopEl?.classList.remove('xlr-show');
+  }
+
+  function ensureSelectionPopover() {
+    if (selPopEl) return selPopEl;
+    selPopEl = document.createElement('div');
+    selPopEl.id = 'xlr-selpop';
+    selPopEl.innerHTML =
+      '<button type="button" data-sel="plain">复制纯文本</button><button type="button" data-sel="quote">引用复制</button>';
+    selPopEl.addEventListener('mousedown', (e) => e.preventDefault());
+    selPopEl.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-sel]');
+      if (!btn) return;
+      const sel = window.getSelection();
+      const text = sel ? sel.toString().trim() : '';
+      if (!text) return;
+      const payload =
+        btn.dataset.sel === 'quote'
+          ? `> ${text.split('\n').join('\n> ')}\n\n来源：${location.href}`
+          : text;
+      try {
+        if (typeof GM_setClipboard === 'function') GM_setClipboard(payload, 'text');
+        else navigator.clipboard?.writeText(payload);
+        showToast(btn.dataset.sel === 'quote' ? '已复制引用格式（含原文链接）' : '已复制选中纯文本', '', null, 1600);
+      } catch (_) {
+        showToast('复制失败，请检查剪贴板权限');
+      }
+      hideSelectionPopover();
+    });
+    document.body.appendChild(selPopEl);
+    return selPopEl;
+  }
+
+  function maybeShowSelectionPopover() {
+    if (!state.active || !settings.enableSelectionPopover) return;
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+      hideSelectionPopover();
+      return;
+    }
+    const text = sel.toString().trim();
+    if (text.length < 2) {
+      hideSelectionPopover();
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    const anc = range.commonAncestorContainer;
+    const ancEl = anc && anc.nodeType === Node.ELEMENT_NODE ? anc : anc?.parentElement;
+    const host = ancEl?.closest?.('.xlr-focal-article');
+    if (!host) {
+      hideSelectionPopover();
+      return;
+    }
+    const rect = range.getBoundingClientRect();
+    if (!rect.width && !rect.height) return;
+    const pop = ensureSelectionPopover();
+    pop.style.left = `${Math.min(Math.max(rect.left + rect.width / 2, 90), window.innerWidth - 90)}px`;
+    pop.style.top = `${Math.max(rect.top, 48)}px`;
+    pop.classList.add('xlr-show');
+  }
+
+  document.addEventListener('selectionchange', () => {
+    clearTimeout(selPopTimer);
+    selPopTimer = setTimeout(maybeShowSelectionPopover, 120);
+  });
+  window.addEventListener('scroll', hideSelectionPopover, { passive: true });
+  document.addEventListener('mousedown', (e) => {
+    if (selPopEl && !selPopEl.contains(e.target)) hideSelectionPopover();
+  });
 
   // ============================================================================
   // Tabbed Settings Drawer UI
@@ -2415,6 +2849,14 @@
               <label for="xlr-opt-enableShortcuts">启用键盘快捷键</label>
               <input id="xlr-opt-enableShortcuts" class="xlr-switch" type="checkbox" data-key="enableShortcuts" />
             </div>
+            <div class="xlr-row">
+              <label for="xlr-opt-zenMode">禅模式（收起左侧栏，快捷键 Z）</label>
+              <input id="xlr-opt-zenMode" class="xlr-switch" type="checkbox" data-key="zenMode" />
+            </div>
+            <div class="xlr-row">
+              <label for="xlr-opt-enableSelectionPopover">划词微浮窗（复制 / 引用摘录）</label>
+              <input id="xlr-opt-enableSelectionPopover" class="xlr-switch" type="checkbox" data-key="enableSelectionPopover" />
+            </div>
           </div>
 
           <div class="xlr-group">
@@ -2425,6 +2867,8 @@
               <kbd>[</kbd> / <kbd>]</kbd><span>减小 / 增大正文字号</span>
               <kbd>J</kbd> / <kbd>K</kbd><span>跳转下一章 / 上一章</span>
               <kbd>T</kbd><span>显示 / 隐藏右侧目录</span>
+              <kbd>Z</kbd><span>禅模式：收起 / 恢复左侧栏</span>
+              <kbd>←</kbd> / <kbd>→</kbd><span>灯箱内切换多图</span>
               <kbd>Esc</kbd><span>关闭设置或图片灯箱</span>
             </div>
           </div>
@@ -2531,9 +2975,18 @@
   // ============================================================================
 
   document.addEventListener('keydown', (e) => {
+    if (state.lightboxOpen && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      e.preventDefault();
+      navigateLightbox(e.key === 'ArrowLeft' ? -1 : 1);
+      return;
+    }
     if (e.key === 'Escape') {
       if (state.lightboxOpen) {
         closeLightbox();
+        return;
+      }
+      if (selPopEl?.classList.contains('xlr-show')) {
+        hideSelectionPopover();
         return;
       }
       if (state.settingsOpen) {
@@ -2567,6 +3020,8 @@
         showToast(`字号：${settings.fontSize}px`, '', null, 1200);
       } else if (e.key === 't' || e.key === 'T') {
         toggleTocVisibility();
+      } else if (e.key === 'z' || e.key === 'Z') {
+        toggleZenMode();
       } else if (e.key === 'j' || e.key === 'J') {
         jumpHeading(1);
       } else if (e.key === 'k' || e.key === 'K') {
@@ -2584,6 +3039,8 @@
     try {
       document.getElementById('xlr-meta-bar')?.remove();
       document.getElementById('xlr-comments-bar')?.remove();
+      document.getElementById('xlr-left-search')?.remove();
+      hideSelectionPopover();
       document.querySelectorAll('.xlr-code-copy').forEach((b) => b.remove());
       clearLayoutMarkers();
       const toc = document.getElementById('xlr-toc');
