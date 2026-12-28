@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X Longform Reader
 // @namespace    https://github.com/itsfengfeng/tampermonkey-scripts
-// @version      26.1228.2
+// @version      26.1228.3
 // @description  专为 X (Twitter) 桌面端长文与长推文打造的现代排版与沉浸阅读增强脚本
 // @author       itsfengfeng
 // @match        https://x.com/*
@@ -22,7 +22,7 @@
 (() => {
   'use strict';
 
-  const VERSION = 'v26.1228.2';
+  const VERSION = 'v26.1228.3';
 
   const STORAGE_KEYS = {
     SETTINGS: 'xlr_settings_v1',
@@ -83,9 +83,11 @@
     pageKey: getPageKey(),
     pageKind: 'none', // 'article' | 'longpost' | 'status' | 'none'
     active: false,
-    manualOverride: new Map(), // pageKey -> boolean
+    manualOverride: new Map(),
     themeMode: 'light', // 'light' | 'dim' | 'dark'
     tocItems: [],
+    tocSignature: '',
+    metaSignature: '',
     tocHiddenTemp: false,
     commentsExpanded: false,
     lastScrollY: window.scrollY,
@@ -93,6 +95,7 @@
     progressRestoredFor: null,
     settingsOpen: false,
     lightboxOpen: false,
+    selfMutating: false,
   };
 
   // ============================================================================
@@ -178,10 +181,7 @@
   }
 
   function detectThemeMode() {
-    // Check html first (New X puts real background on html), then body
-    const wasPaper = document.documentElement.classList.contains('xlr-paper');
-    const wasActive = document.documentElement.classList.contains('xlr-active');
-    if (wasActive && wasPaper) {
+    if (document.documentElement.classList.contains('xlr-active') && document.documentElement.classList.contains('xlr-paper')) {
       return state.themeMode;
     }
     const htmlLum = parseRgbLuminance(getComputedStyle(document.documentElement).backgroundColor);
@@ -197,7 +197,6 @@
   // ============================================================================
 
   function findLayoutNodes() {
-    // Classic X
     const classicPrimary = document.querySelector('[data-testid="primaryColumn"]');
     if (classicPrimary) {
       return {
@@ -208,10 +207,10 @@
         shell: document.querySelector('main[role="main"]'),
         leftRail: document.querySelector('header[role="banner"]'),
         stickyHeader: classicPrimary.querySelector(':scope > div > div:first-child'),
+        timelineWrap: null,
       };
     }
 
-    // New X (Tailwind + Base UI)
     const main = document.querySelector('main');
     if (!main) return null;
 
@@ -226,12 +225,10 @@
         ? outerGrid.children[0]
         : null;
     const leftRail = leftRailCol?.firstElementChild || leftRailCol || null;
-    const stickyHeader =
-      main.querySelector('.x-page-head') ||
-      Array.from(main.querySelectorAll('div')).find((el) => {
-        const s = getComputedStyle(el);
-        return s.position === 'sticky' && el.getBoundingClientRect().height >= 40;
-      }) ||
+    const stickyHeader = main.querySelector('.x-page-head') || null;
+    const timelineWrap =
+      main.querySelector('section ul')?.parentElement ||
+      main.querySelector('[class*="--x-timeline-max-width"]') ||
       null;
 
     return {
@@ -242,6 +239,7 @@
       shell,
       leftRail,
       stickyHeader,
+      timelineWrap,
     };
   }
 
@@ -267,9 +265,7 @@
       return tweets[0] || null;
     }
 
-    // New X: focal post/article is the first <article> inside <main> that is NOT inside div[role="article"]
-    // and NOT nested inside another <article> (nested <article> = Quote Tweet)
-    const articles = Array.from(layout.main.querySelectorAll('article'));
+    const articles = layout.main.querySelectorAll('article');
     for (const art of articles) {
       if (art.closest('div[role="article"]')) continue;
       if (art.parentElement?.closest('article')) continue;
@@ -278,12 +274,16 @@
     return articles[0] || null;
   }
 
+  // Fast, zero-reflow text extraction using textContent
   function getFocalPureText(focal) {
     if (!focal) return '';
+    const articleBody = focal.querySelector('.x-article-body');
+    if (articleBody) {
+      return (articleBody.textContent || '').trim();
+    }
     const clone = focal.cloneNode(true);
-    // Remove nested quote tweets, buttons, nav, svg
-    clone.querySelectorAll('article, [data-testid="quoteTweet"], button, svg, nav').forEach((el) => el.remove());
-    return (clone.innerText || clone.textContent || '').trim();
+    clone.querySelectorAll('article, [data-testid="quoteTweet"], button, svg, nav, style, script').forEach((el) => el.remove());
+    return (clone.textContent || '').trim();
   }
 
   function detectPageKind() {
@@ -296,12 +296,12 @@
 
     if (
       document.querySelector('[data-testid="twitterArticleReadView"]') ||
-      layout.main.querySelector('h1.font-article, h2.font-article, .font-article')
+      layout.main.querySelector('.x-article-body, h1.font-article, h2.font-article')
     ) {
       return 'article';
     }
 
-    const headText = (layout.stickyHeader?.innerText || '').trim();
+    const headText = (layout.stickyHeader?.textContent || '').trim();
     if (/^(文章|Article|Articles)\b/i.test(headText)) {
       return 'article';
     }
@@ -340,6 +340,8 @@
       --xlr-font-weight: 430;
       --xlr-line-height: 1.78;
       --xlr-measure: 40ic;
+      --xlr-measure-n: 40;
+      --xlr-measure-px: calc(var(--xlr-measure-n) * var(--xlr-font-size));
       --xlr-para-gap: 1.15em;
 
       --xlr-bg: #FAF9F5;
@@ -372,7 +374,12 @@
       --xlr-shadow: 0 8px 30px rgba(0, 0, 0, 0.5);
     }
 
-    /* ==================== Full-Page Paper Theme Fix (A1) ==================== */
+    /* ==================== Unlock New X Timeline Width Variable ==================== */
+    html.xlr-active {
+      --x-timeline-max-width: calc(var(--xlr-measure-px) + 64px) !important;
+    }
+
+    /* ==================== Full-Page Paper Theme (A1) ==================== */
     html.xlr-active.xlr-paper,
     html.xlr-active.xlr-paper body {
       background-color: var(--xlr-bg) !important;
@@ -399,7 +406,7 @@
     }
 
     html.xlr-active .xlr-shell {
-      max-width: min(1560px, 100vw) !important;
+      max-width: min(1600px, 100vw) !important;
       width: 100% !important;
     }
 
@@ -420,16 +427,24 @@
       margin-right: 0 !important;
     }
 
-    /* Center Reading Canvas inside the expanded main column */
     html.xlr-active .xlr-main section {
       width: 100% !important;
       max-width: none !important;
     }
 
-    html.xlr-active .xlr-focal-article,
-    html.xlr-active .xlr-reply-item,
+    /* New X timeline container controlled cleanly by --xlr-measure-px (scales with fontSize) */
+    html.xlr-active .xlr-timeline-wrap {
+      max-width: calc(var(--xlr-measure-px) + 64px) !important;
+      width: 100% !important;
+      margin-left: auto !important;
+      margin-right: auto !important;
+      box-sizing: border-box !important;
+      transition: transform 0.2s ease;
+    }
+
+    /* Classic X fallback */
     html.xlr-active [data-testid="primaryColumn"] [data-testid="cellInnerDiv"] > div {
-      max-width: calc(var(--xlr-measure) + 64px) !important;
+      max-width: calc(var(--xlr-measure-px) + 64px) !important;
       width: 100% !important;
       margin-left: auto !important;
       margin-right: auto !important;
@@ -438,22 +453,22 @@
       box-sizing: border-box !important;
     }
 
+    /* Shift canvas slightly left when floating TOC is visible on wide screens */
     @media (min-width: 1420px) {
-      html.xlr-active.xlr-has-toc .xlr-focal-article,
-      html.xlr-active.xlr-has-toc .xlr-reply-item,
-      html.xlr-active.xlr-has-toc #xlr-meta-bar,
-      html.xlr-active.xlr-has-toc #xlr-comments-bar,
+      html.xlr-active.xlr-has-toc .xlr-timeline-wrap,
       html.xlr-active.xlr-has-toc [data-testid="primaryColumn"] [data-testid="cellInnerDiv"] > div {
         transform: translateX(-84px);
       }
     }
 
     /* ==================== Cuvii Typography Engine (A2) ==================== */
-    html.xlr-active .xlr-prose,
-    html.xlr-active .xlr-focal-article .font-article,
-    html.xlr-active [data-testid="twitterArticleReadView"],
-    html.xlr-active [data-testid="twitterArticleRichTextView"],
-    html.xlr-active [data-testid="longformRichTextComponent"],
+    /* Body prose only — explicitly exclude h1/h2/h3 so heading hierarchy is preserved */
+    html.xlr-active .xlr-focal-article .x-article-body,
+    html.xlr-active .xlr-focal-article .x-article-body p,
+    html.xlr-active .xlr-focal-article .x-article-body li,
+    html.xlr-active .xlr-focal-article .xlr-prose:not(h1):not(h2):not(h3),
+    html.xlr-active [data-testid="twitterArticleReadView"] p,
+    html.xlr-active [data-testid="twitterArticleRichTextView"] div[data-block="true"],
     html.xlr-active .xlr-focal-article [data-testid="tweetText"] {
       font-family: var(--xlr-font-latin), var(--xlr-font-cjk), sans-serif !important;
       font-size: var(--xlr-font-size) !important;
@@ -467,61 +482,82 @@
       letter-spacing: 0.005em;
     }
 
-    html.xlr-active.xlr-paper .xlr-prose,
-    html.xlr-active.xlr-paper .xlr-focal-article .font-article,
-    html.xlr-active.xlr-paper [data-testid="twitterArticleReadView"],
+    html.xlr-active.xlr-paper .xlr-focal-article .x-article-body,
+    html.xlr-active.xlr-paper .xlr-focal-article .x-article-body p,
+    html.xlr-active.xlr-paper .xlr-focal-article .xlr-prose:not(h1):not(h2):not(h3),
     html.xlr-active.xlr-paper .xlr-focal-article [data-testid="tweetText"] {
       color: var(--xlr-fg) !important;
     }
 
-    html.xlr-active .xlr-prose span,
-    html.xlr-active .xlr-focal-article .font-article span {
+    /* Ensure inner spans inherit font-size / line-height / weight cleanly */
+    html.xlr-active .xlr-focal-article .x-article-body p span,
+    html.xlr-active .xlr-focal-article .xlr-prose:not(h1):not(h2):not(h3) span {
       font-family: inherit !important;
+      font-size: inherit !important;
       line-height: inherit !important;
+      font-weight: inherit !important;
       text-autospace: normal;
     }
 
-    html.xlr-active .xlr-prose p,
-    html.xlr-active .xlr-focal-article p,
-    html.xlr-active .xlr-focal-article div[data-block="true"] {
+    /* Preserve bold/strong inside prose */
+    html.xlr-active .xlr-focal-article .x-article-body strong,
+    html.xlr-active .xlr-focal-article .x-article-body b,
+    html.xlr-active .xlr-focal-article .xlr-prose strong,
+    html.xlr-active .xlr-focal-article .xlr-prose b {
+      font-weight: 700 !important;
+    }
+
+    /* Paragraph spacing (Cuvii rhythm) */
+    html.xlr-active .xlr-focal-article .x-article-body p,
+    html.xlr-active .xlr-focal-article .xlr-prose-para,
+    html.xlr-active [data-testid="twitterArticleRichTextView"] div[data-block="true"] {
       margin-top: 0 !important;
       margin-bottom: var(--xlr-para-gap) !important;
       text-wrap: pretty;
     }
 
-    /* Headings: inner-tight, outer-loose proximity spacing + balanced wrapping */
+    /* Headings: higher specificity than body prose, inner-tight / outer-loose proximity */
     html.xlr-active .xlr-focal-article h1,
+    html.xlr-active .xlr-focal-article h1.font-article,
     html.xlr-active [data-testid="twitter-article-title"] {
       font-family: var(--xlr-font-latin), var(--xlr-font-cjk), sans-serif !important;
-      font-size: calc(var(--xlr-font-size) * 1.82) !important;
+      font-size: calc(var(--xlr-font-size) * 1.85) !important;
       line-height: 1.24 !important;
       letter-spacing: -0.025em !important;
       font-weight: 700 !important;
       text-wrap: balance !important;
-      margin-top: 0.8em !important;
+      margin-top: 0.7em !important;
       margin-bottom: 0.75em !important;
     }
 
-    html.xlr-active .xlr-focal-article h2 {
+    html.xlr-active .xlr-focal-article h2,
+    html.xlr-active .xlr-focal-article h2.font-article {
       font-family: var(--xlr-font-latin), var(--xlr-font-cjk), sans-serif !important;
-      font-size: calc(var(--xlr-font-size) * 1.36) !important;
+      font-size: calc(var(--xlr-font-size) * 1.38) !important;
       line-height: 1.3 !important;
       letter-spacing: -0.018em !important;
       font-weight: 650 !important;
       text-wrap: balance !important;
       margin-top: 2.2em !important;
-      margin-bottom: 0.6em !important;
+      margin-bottom: 0.55em !important;
     }
 
-    html.xlr-active .xlr-focal-article h3 {
+    html.xlr-active .xlr-focal-article h3,
+    html.xlr-active .xlr-focal-article h3.font-article {
       font-family: var(--xlr-font-latin), var(--xlr-font-cjk), sans-serif !important;
-      font-size: calc(var(--xlr-font-size) * 1.15) !important;
+      font-size: calc(var(--xlr-font-size) * 1.16) !important;
       line-height: 1.36 !important;
       letter-spacing: -0.01em !important;
       font-weight: 600 !important;
       text-wrap: balance !important;
       margin-top: 1.75em !important;
-      margin-bottom: 0.5em !important;
+      margin-bottom: 0.45em !important;
+    }
+
+    html.xlr-active.xlr-paper .xlr-focal-article h1,
+    html.xlr-active.xlr-paper .xlr-focal-article h2,
+    html.xlr-active.xlr-paper .xlr-focal-article h3 {
+      color: var(--xlr-fg) !important;
     }
 
     /* Inline code visual-size calibration (0.875em) */
@@ -559,18 +595,21 @@
       border-color: var(--xlr-border) !important;
       background-color: var(--xlr-surface) !important;
       border-radius: 14px !important;
-      padding: 12px 16px !important;
     }
 
     /* Wide Media Breakout (A3) */
     @media (min-width: 1200px) {
       html.xlr-active.xlr-wide-media .xlr-focal-article figure,
       html.xlr-active.xlr-wide-media .xlr-focal-article pre {
-        width: min(calc(100% + 84px), calc(100vw - 440px)) !important;
+        width: min(calc(100% + 96px), calc(100vw - 460px)) !important;
         max-width: none !important;
         margin-left: 50% !important;
         transform: translateX(-50%) !important;
         border-radius: 12px !important;
+      }
+      html.xlr-active.xlr-wide-media .xlr-focal-article figure a,
+      html.xlr-active.xlr-wide-media .xlr-focal-article figure img {
+        max-width: 100% !important;
       }
     }
 
@@ -579,16 +618,16 @@
     }
 
     /* Paragraph Focus Mode (A4) */
-    html.xlr-active.xlr-focus-mode .xlr-focal-article p,
-    html.xlr-active.xlr-focus-mode .xlr-focal-article div[data-block="true"],
-    html.xlr-active.xlr-focus-mode .xlr-prose-para {
-      opacity: 0.42;
-      transition: opacity 0.2s ease;
+    html.xlr-active.xlr-focus-mode .xlr-focal-article .x-article-body p,
+    html.xlr-active.xlr-focus-mode .xlr-focal-article .xlr-prose-para,
+    html.xlr-active.xlr-focus-mode [data-testid="twitterArticleRichTextView"] div[data-block="true"] {
+      opacity: 0.38 !important;
+      transition: opacity 0.18s ease !important;
     }
-    html.xlr-active.xlr-focus-mode .xlr-focal-article p:hover,
-    html.xlr-active.xlr-focus-mode .xlr-focal-article div[data-block="true"]:hover,
-    html.xlr-active.xlr-focus-mode .xlr-prose-para:hover {
-      opacity: 1;
+    html.xlr-active.xlr-focus-mode .xlr-focal-article .x-article-body p:hover,
+    html.xlr-active.xlr-focus-mode .xlr-focal-article .xlr-prose-para:hover,
+    html.xlr-active.xlr-focus-mode [data-testid="twitterArticleRichTextView"] div[data-block="true"]:hover {
+      opacity: 1 !important;
     }
 
     /* Auto-Hide Sticky Top Header (B2) */
@@ -674,11 +713,9 @@
       display: flex;
       align-items: center;
       flex-wrap: wrap;
-      gap: 10px;
-      margin: 12px auto 8px auto;
-      max-width: calc(var(--xlr-measure) + 64px);
-      width: 100%;
-      padding: 4px 32px;
+      gap: 8px;
+      margin: 12px 0 10px 0;
+      padding: 0 16px;
       box-sizing: border-box;
       font-family: var(--xlr-font-latin), var(--xlr-font-cjk), sans-serif;
       font-size: 12.5px;
@@ -773,10 +810,8 @@
       display: none !important;
     }
     #xlr-comments-bar {
-      max-width: calc(var(--xlr-measure) + 64px);
-      width: 100%;
-      margin: 24px auto 32px auto;
-      padding: 0 32px;
+      margin: 20px 0 28px 0;
+      padding: 0 16px;
       box-sizing: border-box;
     }
     #xlr-comments-bar button {
@@ -1117,8 +1152,12 @@
   `);
 
   // ============================================================================
-  // DOM Marking & CSS Variable Sync
+  // Idempotent, Zero-Reflow DOM Marking & CSS Variable Sync
   // ============================================================================
+
+  function addClassOnce(el, cls) {
+    if (el && !el.classList.contains(cls)) el.classList.add(cls);
+  }
 
   function clearLayoutMarkers() {
     const classes = [
@@ -1128,6 +1167,7 @@
       'xlr-shell',
       'xlr-left-rail',
       'xlr-sticky-header',
+      'xlr-timeline-wrap',
       'xlr-focal-article',
       'xlr-prose',
       'xlr-prose-para',
@@ -1141,53 +1181,58 @@
   }
 
   function applyLayoutMarkers() {
-    clearLayoutMarkers();
     if (!state.active) return null;
 
     const layout = findLayoutNodes();
     if (!layout || !layout.main) return null;
 
-    layout.main.classList.add('xlr-main');
-    if (layout.mainGrid) layout.mainGrid.classList.add('xlr-main-grid');
-    if (layout.aside) layout.aside.classList.add('xlr-aside');
-    if (layout.shell) layout.shell.classList.add('xlr-shell');
-    if (layout.leftRail) layout.leftRail.classList.add('xlr-left-rail');
-    if (layout.stickyHeader) layout.stickyHeader.classList.add('xlr-sticky-header');
+    addClassOnce(layout.main, 'xlr-main');
+    addClassOnce(layout.mainGrid, 'xlr-main-grid');
+    addClassOnce(layout.aside, 'xlr-aside');
+    addClassOnce(layout.shell, 'xlr-shell');
+    addClassOnce(layout.leftRail, 'xlr-left-rail');
+    addClassOnce(layout.stickyHeader, 'xlr-sticky-header');
+    addClassOnce(layout.timelineWrap, 'xlr-timeline-wrap');
 
     const focal = findFocalArticle(layout);
     if (focal) {
-      focal.classList.add('xlr-focal-article');
+      // Remove stale focal marker if navigated
+      document.querySelectorAll('.xlr-focal-article').forEach((el) => {
+        if (el !== focal) el.classList.remove('xlr-focal-article');
+      });
+      addClassOnce(focal, 'xlr-focal-article');
 
       // Mark nested quote tweets
       focal.querySelectorAll('article, [data-testid="quoteTweet"]').forEach((qt) => {
-        if (qt !== focal) qt.classList.add('xlr-quote-card');
+        if (qt !== focal) addClassOnce(qt, 'xlr-quote-card');
       });
 
-      // Mark prose containers inside focal article (excluding nested quotes & UI buttons)
+      // Mark prose nodes (fast: textContent only, never innerText; skip headings & quotes)
       const proseNodes = focal.querySelectorAll(
-        '[data-testid="tweetText"], [data-testid="twitterArticleRichTextView"], [data-testid="longformRichTextComponent"], .font-article, [lang], p, blockquote, ul, ol'
+        '[data-testid="tweetText"], [data-testid="twitterArticleRichTextView"], [data-testid="longformRichTextComponent"], .whitespace-pre-wrap, [lang]'
       );
-      proseNodes.forEach((el) => {
-        if (el.closest('.xlr-quote-card') || el.closest('button') || el.closest('nav')) return;
+      for (const el of proseNodes) {
+        if (el.classList.contains('xlr-prose')) continue;
         const tag = el.tagName.toLowerCase();
-        if (['h1', 'h2', 'h3'].includes(tag)) return;
-        const txt = (el.innerText || '').trim();
-        if (txt.length >= 16 || tag === 'p' || el.classList.contains('font-article')) {
+        if (['h1', 'h2', 'h3', 'button', 'nav', 'a'].includes(tag)) continue;
+        if (el.closest('.xlr-quote-card') || el.closest('button') || el.closest('nav')) continue;
+        if ((el.textContent || '').trim().length >= 16) {
           el.classList.add('xlr-prose');
-          if (tag === 'p' || (tag === 'div' && el.hasAttribute('data-block'))) {
+          if (tag === 'p' || el.hasAttribute('data-block')) {
             el.classList.add('xlr-prose-para');
           }
         }
-      });
+      }
     }
 
-    // Mark reply items for alignment & collapse
+    // Mark reply items
     if (layout.mode === 'new') {
-      layout.main.querySelectorAll('div[role="article"]').forEach((rep) => {
+      const reps = layout.main.querySelectorAll('div[role="article"]');
+      for (const rep of reps) {
         if (!focal || !focal.contains(rep)) {
-          rep.classList.add('xlr-reply-item');
+          addClassOnce(rep, 'xlr-reply-item');
         }
-      });
+      }
     }
 
     return { layout, focal };
@@ -1207,6 +1252,7 @@
     root.style.setProperty('--xlr-font-weight', String(settings.fontWeight));
     root.style.setProperty('--xlr-line-height', String(settings.lineHeight));
     root.style.setProperty('--xlr-measure', `${settings.measure}ic`);
+    root.style.setProperty('--xlr-measure-n', String(settings.measure));
     root.style.setProperty('--xlr-para-gap', `${settings.paraGap}em`);
 
     state.themeMode = detectThemeMode();
@@ -1293,7 +1339,6 @@
       window.location.href = `${location.origin}/search?q=${encodeURIComponent(q)}&src=typed_query`;
     });
 
-    // Place cleanly right below logo (h1) in New X, or after nav in Classic X
     const logoH1 = rail.querySelector(':scope > h1');
     if (logoH1 && logoH1.nextSibling) {
       rail.insertBefore(wrap, logoH1.nextSibling);
@@ -1364,7 +1409,7 @@
     state.active = next;
     applySettingsToDom();
     if (next) {
-      enhanceCurrentPage();
+      runEnhancements();
       showToast('已开启沉浸阅读模式');
     } else {
       cleanupPageEnhancements();
@@ -1395,12 +1440,26 @@
   }
 
   function renderReadingMeta(focal) {
-    const old = document.getElementById('xlr-meta-bar');
-    if (old) old.remove();
-    if (!state.active || !settings.showReadingMeta || !focal) return;
+    const existing = document.getElementById('xlr-meta-bar');
+    if (!state.active || !settings.showReadingMeta || !focal) {
+      existing?.remove();
+      state.metaSignature = '';
+      return;
+    }
 
     const text = getFocalPureText(focal);
-    if (text.length < 60) return;
+    if (text.length < 60) {
+      existing?.remove();
+      state.metaSignature = '';
+      return;
+    }
+
+    const sig = `${state.pageKey}:${state.pageKind}:${text.length}`;
+    if (existing && state.metaSignature === sig && focal.parentElement?.contains(existing)) {
+      return;
+    }
+    state.metaSignature = sig;
+    existing?.remove();
 
     const { totalUnits, minutes } = countWordsAndTime(text);
     const bar = document.createElement('div');
@@ -1421,8 +1480,9 @@
       document.body.appendChild(tocEl);
     }
 
-    state.tocItems = [];
     if (!state.active || !settings.showToc || !focal) {
+      state.tocItems = [];
+      state.tocSignature = '';
       tocEl.innerHTML = '';
       applySettingsToDom();
       return;
@@ -1435,10 +1495,20 @@
     });
 
     if (headings.length < 2) {
+      state.tocItems = [];
+      state.tocSignature = '';
       tocEl.innerHTML = '';
       applySettingsToDom();
       return;
     }
+
+    const sig = `${state.pageKey}:${headings.map((h) => h.textContent.trim()).join('|')}`;
+    if (state.tocSignature === sig && tocEl.children.length > 0) {
+      applySettingsToDom();
+      return;
+    }
+    state.tocSignature = sig;
+    state.tocItems = [];
 
     const ul = document.createElement('ul');
     headings.forEach((h, idx) => {
@@ -1633,7 +1703,7 @@
     if (tag === 'code' && node.parentElement?.tagName.toLowerCase() !== 'pre') {
       return `\`${childrenMd.trim()}\``;
     }
-    if (tag === 'pre') return `\n\n\`\`\`\n${node.innerText.trim()}\n\`\`\`\n\n`;
+    if (tag === 'pre') return `\n\n\`\`\`\n${(node.textContent || '').trim()}\n\`\`\`\n\n`;
     if (tag === 'h1') return `\n\n# ${childrenMd.trim()}\n\n`;
     if (tag === 'h2') return `\n\n## ${childrenMd.trim()}\n\n`;
     if (tag === 'h3') return `\n\n### ${childrenMd.trim()}\n\n`;
@@ -1844,7 +1914,7 @@
           </div>
           <div class="xlr-slider-row">
             <div class="xlr-slider-top"><span>正文字重</span><span class="xlr-slider-val" data-val="fontWeight"></span></div>
-            <input type="range" min="350" max="550" step="10" data-key="fontWeight" />
+            <input type="range" min="350" max="600" step="10" data-key="fontWeight" />
           </div>
           <div class="xlr-slider-row">
             <div class="xlr-slider-top"><span>段落间距</span><span class="xlr-slider-val" data-val="paraGap"></span></div>
@@ -1917,7 +1987,7 @@
       saveSettings();
       syncDrawerInputs();
       applySettingsToDom();
-      enhanceCurrentPage();
+      runEnhancements();
       showToast('已恢复默认排版设置');
     });
 
@@ -1933,7 +2003,7 @@
       syncDrawerLabels();
       applySettingsToDom();
       if (['showToc', 'showReadingMeta', 'collapseComments'].includes(key)) {
-        enhanceCurrentPage();
+        runEnhancements();
       }
     });
 
@@ -2028,32 +2098,48 @@
   // ============================================================================
 
   function cleanupPageEnhancements() {
-    document.getElementById('xlr-meta-bar')?.remove();
-    document.getElementById('xlr-comments-bar')?.remove();
-    clearLayoutMarkers();
-    const toc = document.getElementById('xlr-toc');
-    if (toc) toc.innerHTML = '';
-    state.tocItems = [];
-    applySettingsToDom();
+    state.selfMutating = true;
+    try {
+      document.getElementById('xlr-meta-bar')?.remove();
+      document.getElementById('xlr-comments-bar')?.remove();
+      clearLayoutMarkers();
+      const toc = document.getElementById('xlr-toc');
+      if (toc) toc.innerHTML = '';
+      state.tocItems = [];
+      state.tocSignature = '';
+      state.metaSignature = '';
+      applySettingsToDom();
+    } finally {
+      setTimeout(() => {
+        state.selfMutating = false;
+      }, 80);
+    }
   }
 
-  function enhanceCurrentPage() {
+  function runEnhancements() {
     if (!state.active) {
       cleanupPageEnhancements();
       return;
     }
-    const res = applyLayoutMarkers();
-    if (!res) return;
-    ensureLeftSearchBox(res.layout);
-    ensureProgressBar();
-    renderReadingMeta(res.focal);
-    buildToc(res.focal);
-    applyCommentCollapse(res.layout, res.focal);
-    checkAndOfferResume();
+    state.selfMutating = true;
+    try {
+      const res = applyLayoutMarkers();
+      if (!res) return;
+      ensureLeftSearchBox(res.layout);
+      ensureProgressBar();
+      renderReadingMeta(res.focal);
+      buildToc(res.focal);
+      applyCommentCollapse(res.layout, res.focal);
+      checkAndOfferResume();
+    } finally {
+      setTimeout(() => {
+        state.selfMutating = false;
+      }, 80);
+    }
   }
 
   let evaluateTimer = null;
-  function scheduleEvaluate(delay = 220) {
+  function scheduleEvaluate(delay = 280) {
     clearTimeout(evaluateTimer);
     evaluateTimer = setTimeout(evaluatePage, delay);
   }
@@ -2065,6 +2151,8 @@
       state.url = newUrl;
       state.pageKey = newKey;
       state.tocHiddenTemp = false;
+      state.tocSignature = '';
+      state.metaSignature = '';
       state.commentsExpanded = false;
       state.progressRestoredFor = null;
       state.headerHidden = false;
@@ -2078,7 +2166,7 @@
 
     applySettingsToDom();
     if (state.active) {
-      enhanceCurrentPage();
+      runEnhancements();
     } else if (changed) {
       cleanupPageEnhancements();
     }
@@ -2102,29 +2190,15 @@
     ensureProgressBar();
     window.addEventListener('scroll', onScroll, { passive: true });
 
-    let selfMutating = false;
     const observer = new MutationObserver(() => {
-      if (selfMutating) return;
+      if (state.selfMutating) return;
       if (isCandidateUrl()) {
-        scheduleEvaluate(400);
+        scheduleEvaluate(500);
       } else if (state.active) {
         scheduleEvaluate(120);
       }
     });
     observer.observe(document.body, { childList: true, subtree: true });
-
-    // Wrap enhanceCurrentPage to avoid self-trigger loops
-    const origEnhance = enhanceCurrentPage;
-    enhanceCurrentPage = () => {
-      selfMutating = true;
-      try {
-        origEnhance();
-      } finally {
-        setTimeout(() => {
-          selfMutating = false;
-        }, 60);
-      }
-    };
 
     if (typeof GM_registerMenuCommand === 'function') {
       GM_registerMenuCommand('切换沉浸阅读模式 (Alt+R)', toggleReadingMode);

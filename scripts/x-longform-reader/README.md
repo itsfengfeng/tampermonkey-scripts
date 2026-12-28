@@ -2,7 +2,7 @@
 
 专为 X (Twitter) 桌面端长文（X Articles）与长推文（Long Posts）设计的沉浸式排版阅读脚本。
 
-- **当前版本**：`v26.1228.2`
+- **当前版本**：`v26.1228.3`
 - **一键安装**：[点击安装 `x-longform-reader.user.js`](https://raw.githubusercontent.com/itsfengfeng/tampermonkey-scripts/main/scripts/x-longform-reader/x-longform-reader.user.js)
 
 ## 核心特性
