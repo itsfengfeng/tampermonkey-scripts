@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X Longform Reader
 // @namespace    https://github.com/itsfengfeng/tampermonkey-scripts
-// @version      26.1228.1
+// @version      26.1228.2
 // @description  专为 X (Twitter) 桌面端长文与长推文打造的现代排版与沉浸阅读增强脚本
 // @author       itsfengfeng
 // @match        https://x.com/*
@@ -21,6 +21,8 @@
 
 (() => {
   'use strict';
+
+  const VERSION = 'v26.1228.2';
 
   const STORAGE_KEYS = {
     SETTINGS: 'xlr_settings_v1',
@@ -51,7 +53,7 @@
   const DEFAULT_SETTINGS = {
     autoEnable: true,
     optimizeLongPosts: true,
-    longPostThreshold: 140,
+    longPostThreshold: 120,
     paperTheme: true,
     fontPreset: 'sans',
     customLatinFont: '',
@@ -93,17 +95,17 @@
     lightboxOpen: false,
   };
 
+  // ============================================================================
+  // Storage & URL Helpers
+  // ============================================================================
+
   function loadSettings() {
     try {
       const raw = GM_getValue(STORAGE_KEYS.SETTINGS, null);
-      if (raw && typeof raw === 'object') {
-        return { ...DEFAULT_SETTINGS, ...raw };
-      }
-      if (typeof raw === 'string') {
-        return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
-      }
+      if (raw && typeof raw === 'object') return { ...DEFAULT_SETTINGS, ...raw };
+      if (typeof raw === 'string') return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
     } catch (_) {
-      // ignore storage parse error
+      // ignore
     }
     return { ...DEFAULT_SETTINGS };
   }
@@ -138,8 +140,7 @@
     const entries = Object.entries(map);
     if (entries.length > 60) {
       entries.sort((a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0));
-      const trimmed = Object.fromEntries(entries.slice(0, 60));
-      GM_setValue(STORAGE_KEYS.PROGRESS, trimmed);
+      GM_setValue(STORAGE_KEYS.PROGRESS, Object.fromEntries(entries.slice(0, 60)));
     } else {
       GM_setValue(STORAGE_KEYS.PROGRESS, map);
     }
@@ -168,43 +169,121 @@
     );
   }
 
-  function detectThemeMode() {
-    const bg = getComputedStyle(document.body).backgroundColor || '';
+  function parseRgbLuminance(bg) {
+    if (!bg || bg === 'transparent' || bg === 'rgba(0, 0, 0, 0)') return null;
     const m = bg.match(/\d+/g);
-    if (!m || m.length < 3) return 'light';
+    if (!m || m.length < 3) return null;
     const [r, g, b] = m.map(Number);
-    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+
+  function detectThemeMode() {
+    // Check html first (New X puts real background on html), then body
+    const wasPaper = document.documentElement.classList.contains('xlr-paper');
+    const wasActive = document.documentElement.classList.contains('xlr-active');
+    if (wasActive && wasPaper) {
+      return state.themeMode;
+    }
+    const htmlLum = parseRgbLuminance(getComputedStyle(document.documentElement).backgroundColor);
+    const bodyLum = parseRgbLuminance(getComputedStyle(document.body).backgroundColor);
+    const lum = htmlLum ?? bodyLum ?? 255;
     if (lum > 180) return 'light';
     if (lum > 18) return 'dim';
     return 'dark';
   }
 
-  function findArticleContainer() {
-    return (
-      document.querySelector('[data-testid="twitterArticleReadView"]') ||
-      document.querySelector('[data-testid="twitterArticleRichTextView"]') ||
-      document.querySelector('[data-testid="longformRichTextComponent"]')
-    );
+  // ============================================================================
+  // Dual-Engine DOM Discovery (New X Tailwind/BaseUI + Classic X data-testid)
+  // ============================================================================
+
+  function findLayoutNodes() {
+    // Classic X
+    const classicPrimary = document.querySelector('[data-testid="primaryColumn"]');
+    if (classicPrimary) {
+      return {
+        mode: 'classic',
+        main: classicPrimary,
+        mainGrid: classicPrimary.parentElement,
+        aside: document.querySelector('[data-testid="sidebarColumn"]'),
+        shell: document.querySelector('main[role="main"]'),
+        leftRail: document.querySelector('header[role="banner"]'),
+        stickyHeader: classicPrimary.querySelector(':scope > div > div:first-child'),
+      };
+    }
+
+    // New X (Tailwind + Base UI)
+    const main = document.querySelector('main');
+    if (!main) return null;
+
+    const mainGrid = main.parentElement;
+    const aside =
+      (mainGrid && Array.from(mainGrid.children).find((el) => el.tagName === 'ASIDE')) ||
+      document.querySelector('aside');
+    const outerGrid = mainGrid?.parentElement || null;
+    const shell = outerGrid?.parentElement || null;
+    const leftRailCol =
+      outerGrid && outerGrid.children.length >= 2 && outerGrid.children[0] !== mainGrid
+        ? outerGrid.children[0]
+        : null;
+    const leftRail = leftRailCol?.firstElementChild || leftRailCol || null;
+    const stickyHeader =
+      main.querySelector('.x-page-head') ||
+      Array.from(main.querySelectorAll('div')).find((el) => {
+        const s = getComputedStyle(el);
+        return s.position === 'sticky' && el.getBoundingClientRect().height >= 40;
+      }) ||
+      null;
+
+    return {
+      mode: 'new',
+      main,
+      mainGrid,
+      aside,
+      shell,
+      leftRail,
+      stickyHeader,
+    };
   }
 
-  function findFocalTweet() {
-    const tweets = Array.from(document.querySelectorAll('[data-testid="primaryColumn"] article[data-testid="tweet"]'));
-    if (!tweets.length) return null;
-    const statusMatch = location.pathname.match(/\/status\/(\d+)/i);
-    if (statusMatch) {
-      const statusId = statusMatch[1];
-      for (const t of tweets) {
-        if (t.querySelector(`a[href*="/status/${statusId}"] time`) || t.querySelector('[data-testid="twitterArticleReadView"]')) {
-          return t;
-        }
+  function findFocalArticle(layout = findLayoutNodes()) {
+    if (!layout || !layout.main) return null;
+
+    if (layout.mode === 'classic') {
+      const readView =
+        document.querySelector('[data-testid="twitterArticleReadView"]') ||
+        document.querySelector('[data-testid="twitterArticleRichTextView"]') ||
+        document.querySelector('[data-testid="longformRichTextComponent"]');
+      if (readView) return readView.closest('article[data-testid="tweet"]') || readView;
+
+      const tweets = Array.from(layout.main.querySelectorAll('article[data-testid="tweet"]'));
+      const statusMatch = location.pathname.match(/\/status\/(\d+)/i);
+      if (statusMatch) {
+        const id = statusMatch[1];
+        const exact = tweets.find(
+          (t) => t.querySelector(`a[href*="/status/${id}"]`) && !t.closest('[data-testid="quoteTweet"]')
+        );
+        if (exact) return exact;
       }
-      for (const t of tweets) {
-        if (t.querySelector(`a[href*="/status/${statusId}"]`) && !t.closest('[data-testid="quoteTweet"]')) {
-          return t;
-        }
-      }
+      return tweets[0] || null;
     }
-    return tweets[0];
+
+    // New X: focal post/article is the first <article> inside <main> that is NOT inside div[role="article"]
+    // and NOT nested inside another <article> (nested <article> = Quote Tweet)
+    const articles = Array.from(layout.main.querySelectorAll('article'));
+    for (const art of articles) {
+      if (art.closest('div[role="article"]')) continue;
+      if (art.parentElement?.closest('article')) continue;
+      return art;
+    }
+    return articles[0] || null;
+  }
+
+  function getFocalPureText(focal) {
+    if (!focal) return '';
+    const clone = focal.cloneNode(true);
+    // Remove nested quote tweets, buttons, nav, svg
+    clone.querySelectorAll('article, [data-testid="quoteTweet"], button, svg, nav').forEach((el) => el.remove());
+    return (clone.innerText || clone.textContent || '').trim();
   }
 
   function detectPageKind() {
@@ -212,25 +291,28 @@
     if (/^\/[^/]+\/article\/\d+/i.test(location.pathname) || /^\/i\/articles\//i.test(location.pathname)) {
       return 'article';
     }
-    if (findArticleContainer()) {
+    const layout = findLayoutNodes();
+    if (!layout || !layout.main) return 'status';
+
+    if (
+      document.querySelector('[data-testid="twitterArticleReadView"]') ||
+      layout.main.querySelector('h1.font-article, h2.font-article, .font-article')
+    ) {
       return 'article';
     }
-    const heading = document.querySelector('[data-testid="primaryColumn"] h2[role="heading"]');
-    if (heading) {
-      const txt = heading.textContent.trim();
-      if (txt === '文章' || txt === 'Article' || txt === 'Articles') {
-        return 'article';
-      }
+
+    const headText = (layout.stickyHeader?.innerText || '').trim();
+    if (/^(文章|Article|Articles)\b/i.test(headText)) {
+      return 'article';
     }
-    const focal = findFocalTweet();
+
+    const focal = findFocalArticle(layout);
     if (focal) {
-      const tweetText = focal.querySelector('[data-testid="tweetText"]');
-      const text = tweetText ? tweetText.innerText.trim() : '';
-      const lineBreaks = (text.match(/\n/g) || []).length;
-      if (text.length >= settings.longPostThreshold || lineBreaks >= 3) {
+      const pure = getFocalPureText(focal);
+      const lineBreaks = (pure.match(/\n/g) || []).length;
+      if (pure.length >= settings.longPostThreshold || lineBreaks >= 3) {
         return 'longpost';
       }
-      return 'status';
     }
     return 'status';
   }
@@ -238,9 +320,7 @@
   function shouldActivate() {
     if (!isCandidateUrl()) return false;
     const key = state.pageKey;
-    if (state.manualOverride.has(key)) {
-      return state.manualOverride.get(key);
-    }
+    if (state.manualOverride.has(key)) return state.manualOverride.get(key);
     if (!settings.autoEnable) return false;
     if (state.pageKind === 'article') return true;
     if (state.pageKind === 'longpost' && settings.optimizeLongPosts) return true;
@@ -292,57 +372,65 @@
       --xlr-shadow: 0 8px 30px rgba(0, 0, 0, 0.5);
     }
 
+    /* ==================== Full-Page Paper Theme Fix (A1) ==================== */
+    html.xlr-active.xlr-paper,
+    html.xlr-active.xlr-paper body {
+      background-color: var(--xlr-bg) !important;
+      min-height: 100% !important;
+    }
+
+    html.xlr-active.xlr-paper .xlr-main,
+    html.xlr-active.xlr-paper .xlr-left-rail,
+    html.xlr-active.xlr-paper .xlr-shell {
+      background-color: var(--xlr-bg) !important;
+    }
+
+    html.xlr-active.xlr-paper .xlr-sticky-header {
+      background-color: color-mix(in srgb, var(--xlr-bg) 88%, transparent) !important;
+      backdrop-filter: blur(12px) !important;
+      -webkit-backdrop-filter: blur(12px) !important;
+      border-bottom-color: var(--xlr-border) !important;
+    }
+
     /* ==================== Layout: Keep Left, Expand Middle + Right ==================== */
+    html.xlr-active .xlr-aside,
     html.xlr-active [data-testid="sidebarColumn"] {
       display: none !important;
     }
 
-    html.xlr-active main[role="main"] {
-      flex: 1 1 auto !important;
-      max-width: none !important;
-      align-items: stretch !important;
+    html.xlr-active .xlr-shell {
+      max-width: min(1560px, 100vw) !important;
+      width: 100% !important;
     }
 
-    html.xlr-active main[role="main"] > div,
-    html.xlr-active main[role="main"] > div > div,
-    html.xlr-active main[role="main"] > div > div > div {
+    html.xlr-active .xlr-main-grid {
+      grid-template-columns: minmax(0, 1fr) !important;
+      display: grid !important;
       width: 100% !important;
       max-width: none !important;
     }
 
-    html.xlr-active [data-testid="primaryColumn"] {
+    html.xlr-active .xlr-main {
       max-width: none !important;
       width: 100% !important;
       flex: 1 1 auto !important;
       border-right: none !important;
       border-left: 1px solid var(--xlr-border) !important;
-      transition: background-color 0.2s ease;
+      margin-left: 0 !important;
+      margin-right: 0 !important;
     }
 
-    /* Paper Theme Softening (A1) */
-    html.xlr-active.xlr-paper body,
-    html.xlr-active.xlr-paper [data-testid="primaryColumn"],
-    html.xlr-active.xlr-paper header[role="banner"] {
-      background-color: var(--xlr-bg) !important;
-    }
-
-    html.xlr-active.xlr-paper [data-testid="primaryColumn"] [data-testid="twitterArticleReadView"],
-    html.xlr-active.xlr-paper [data-testid="primaryColumn"] [data-testid="twitterArticleRichTextView"],
-    html.xlr-active.xlr-paper [data-testid="primaryColumn"] [data-testid="longformRichTextComponent"],
-    html.xlr-active.xlr-paper [data-testid="primaryColumn"] article[data-testid="tweet"] {
-      background-color: transparent !important;
-    }
-
-    /* Center Reading Canvas inside the expanded primaryColumn */
-    html.xlr-active [data-testid="primaryColumn"] section[role="region"] > div[aria-label],
-    html.xlr-active [data-testid="primaryColumn"] [data-testid="twitterArticleReadView"] {
+    /* Center Reading Canvas inside the expanded main column */
+    html.xlr-active .xlr-main section {
       width: 100% !important;
       max-width: none !important;
     }
 
-    html.xlr-active [data-testid="primaryColumn"] [data-testid="cellInnerDiv"] > div,
-    html.xlr-active [data-testid="primaryColumn"] [data-testid="twitterArticleReadView"] > div {
+    html.xlr-active .xlr-focal-article,
+    html.xlr-active .xlr-reply-item,
+    html.xlr-active [data-testid="primaryColumn"] [data-testid="cellInnerDiv"] > div {
       max-width: calc(var(--xlr-measure) + 64px) !important;
+      width: 100% !important;
       margin-left: auto !important;
       margin-right: auto !important;
       padding-left: 32px !important;
@@ -350,23 +438,23 @@
       box-sizing: border-box !important;
     }
 
-    @media (min-width: 1400px) {
-      html.xlr-active.xlr-has-toc [data-testid="primaryColumn"] [data-testid="cellInnerDiv"] > div,
-      html.xlr-active.xlr-has-toc [data-testid="primaryColumn"] [data-testid="twitterArticleReadView"] > div {
-        transform: translateX(-76px);
+    @media (min-width: 1420px) {
+      html.xlr-active.xlr-has-toc .xlr-focal-article,
+      html.xlr-active.xlr-has-toc .xlr-reply-item,
+      html.xlr-active.xlr-has-toc #xlr-meta-bar,
+      html.xlr-active.xlr-has-toc #xlr-comments-bar,
+      html.xlr-active.xlr-has-toc [data-testid="primaryColumn"] [data-testid="cellInnerDiv"] > div {
+        transform: translateX(-84px);
       }
     }
 
-    /* Remove harsh horizontal divider lines between blocks */
-    html.xlr-active [data-testid="primaryColumn"] [data-testid="cellInnerDiv"] > div > div > div {
-      border-color: var(--xlr-border) !important;
-    }
-
     /* ==================== Cuvii Typography Engine (A2) ==================== */
+    html.xlr-active .xlr-prose,
+    html.xlr-active .xlr-focal-article .font-article,
     html.xlr-active [data-testid="twitterArticleReadView"],
     html.xlr-active [data-testid="twitterArticleRichTextView"],
     html.xlr-active [data-testid="longformRichTextComponent"],
-    html.xlr-active .xlr-focal-tweet [data-testid="tweetText"] {
+    html.xlr-active .xlr-focal-article [data-testid="tweetText"] {
       font-family: var(--xlr-font-latin), var(--xlr-font-cjk), sans-serif !important;
       font-size: var(--xlr-font-size) !important;
       line-height: var(--xlr-line-height) !important;
@@ -379,48 +467,44 @@
       letter-spacing: 0.005em;
     }
 
+    html.xlr-active.xlr-paper .xlr-prose,
+    html.xlr-active.xlr-paper .xlr-focal-article .font-article,
     html.xlr-active.xlr-paper [data-testid="twitterArticleReadView"],
-    html.xlr-active.xlr-paper [data-testid="twitterArticleRichTextView"],
-    html.xlr-active.xlr-paper [data-testid="longformRichTextComponent"],
-    html.xlr-active.xlr-paper .xlr-focal-tweet [data-testid="tweetText"] {
+    html.xlr-active.xlr-paper .xlr-focal-article [data-testid="tweetText"] {
       color: var(--xlr-fg) !important;
     }
 
-    /* Ensure nested spans inside article / focal tweet inherit clean typography */
-    html.xlr-active [data-testid="twitterArticleRichTextView"] span,
-    html.xlr-active [data-testid="longformRichTextComponent"] span,
-    html.xlr-active .xlr-focal-tweet [data-testid="tweetText"] span {
+    html.xlr-active .xlr-prose span,
+    html.xlr-active .xlr-focal-article .font-article span {
       font-family: inherit !important;
       line-height: inherit !important;
       text-autospace: normal;
     }
 
-    html.xlr-active [data-testid="twitterArticleRichTextView"] div[data-block="true"],
-    html.xlr-active [data-testid="longformRichTextComponent"] div[data-block="true"],
-    html.xlr-active [data-testid="twitterArticleReadView"] p {
+    html.xlr-active .xlr-prose p,
+    html.xlr-active .xlr-focal-article p,
+    html.xlr-active .xlr-focal-article div[data-block="true"] {
       margin-top: 0 !important;
       margin-bottom: var(--xlr-para-gap) !important;
       text-wrap: pretty;
     }
 
     /* Headings: inner-tight, outer-loose proximity spacing + balanced wrapping */
-    html.xlr-active [data-testid="twitter-article-title"],
-    html.xlr-active [data-testid="twitterArticleReadView"] h1 {
+    html.xlr-active .xlr-focal-article h1,
+    html.xlr-active [data-testid="twitter-article-title"] {
       font-family: var(--xlr-font-latin), var(--xlr-font-cjk), sans-serif !important;
-      font-size: calc(var(--xlr-font-size) * 1.85) !important;
+      font-size: calc(var(--xlr-font-size) * 1.82) !important;
       line-height: 1.24 !important;
       letter-spacing: -0.025em !important;
       font-weight: 700 !important;
       text-wrap: balance !important;
       margin-top: 0.8em !important;
-      margin-bottom: 0.7em !important;
+      margin-bottom: 0.75em !important;
     }
 
-    html.xlr-active [data-testid="twitterArticleReadView"] h2,
-    html.xlr-active [data-testid="twitterArticleRichTextView"] h2,
-    html.xlr-active [data-testid="longformRichTextComponent"] h2 {
+    html.xlr-active .xlr-focal-article h2 {
       font-family: var(--xlr-font-latin), var(--xlr-font-cjk), sans-serif !important;
-      font-size: calc(var(--xlr-font-size) * 1.38) !important;
+      font-size: calc(var(--xlr-font-size) * 1.36) !important;
       line-height: 1.3 !important;
       letter-spacing: -0.018em !important;
       font-weight: 650 !important;
@@ -429,11 +513,9 @@
       margin-bottom: 0.6em !important;
     }
 
-    html.xlr-active [data-testid="twitterArticleReadView"] h3,
-    html.xlr-active [data-testid="twitterArticleRichTextView"] h3,
-    html.xlr-active [data-testid="longformRichTextComponent"] h3 {
+    html.xlr-active .xlr-focal-article h3 {
       font-family: var(--xlr-font-latin), var(--xlr-font-cjk), sans-serif !important;
-      font-size: calc(var(--xlr-font-size) * 1.16) !important;
+      font-size: calc(var(--xlr-font-size) * 1.15) !important;
       line-height: 1.36 !important;
       letter-spacing: -0.01em !important;
       font-weight: 600 !important;
@@ -443,8 +525,7 @@
     }
 
     /* Inline code visual-size calibration (0.875em) */
-    html.xlr-active [data-testid="twitterArticleReadView"] code,
-    html.xlr-active .xlr-focal-tweet code {
+    html.xlr-active .xlr-focal-article code {
       font-family: var(--xlr-font-mono) !important;
       font-size: 0.875em !important;
       padding: 0.14em 0.38em;
@@ -452,8 +533,8 @@
       background: var(--xlr-surface);
     }
 
-    html.xlr-active [data-testid="twitterArticleReadView"] pre,
-    html.xlr-active [data-testid="twitterArticleReadView"] pre code {
+    html.xlr-active .xlr-focal-article pre,
+    html.xlr-active .xlr-focal-article pre code {
       font-family: var(--xlr-font-mono) !important;
       font-size: 0.86em !important;
       line-height: 1.6 !important;
@@ -465,7 +546,7 @@
     }
 
     /* Blockquote & Quote Tweet Softening (A3) */
-    html.xlr-active [data-testid="twitterArticleReadView"] blockquote {
+    html.xlr-active .xlr-focal-article blockquote {
       margin: 1.5em 0 !important;
       padding: 0.75em 1.25em !important;
       border-left: 3px solid var(--xlr-accent) !important;
@@ -474,50 +555,47 @@
       color: var(--xlr-muted) !important;
     }
 
-    html.xlr-active [data-testid="quoteTweet"],
-    html.xlr-active .xlr-focal-tweet div[role="link"][tabindex="0"] {
+    html.xlr-active .xlr-quote-card {
       border-color: var(--xlr-border) !important;
       background-color: var(--xlr-surface) !important;
       border-radius: 14px !important;
+      padding: 12px 16px !important;
     }
 
     /* Wide Media Breakout (A3) */
     @media (min-width: 1200px) {
-      html.xlr-active.xlr-wide-media [data-testid="twitterArticleReadView"] [data-testid="tweetPhoto"],
-      html.xlr-active.xlr-wide-media [data-testid="twitterArticleReadView"] figure,
-      html.xlr-active.xlr-wide-media [data-testid="twitterArticleReadView"] pre {
-        width: min(calc(100% + 88px), calc(100vw - 420px)) !important;
+      html.xlr-active.xlr-wide-media .xlr-focal-article figure,
+      html.xlr-active.xlr-wide-media .xlr-focal-article pre {
+        width: min(calc(100% + 84px), calc(100vw - 440px)) !important;
         max-width: none !important;
         margin-left: 50% !important;
         transform: translateX(-50%) !important;
         border-radius: 12px !important;
-        overflow: hidden;
       }
     }
 
-    html.xlr-active.xlr-lightbox-on [data-testid="twitterArticleReadView"] img,
-    html.xlr-active.xlr-lightbox-on .xlr-focal-tweet [data-testid="tweetPhoto"] img {
+    html.xlr-active.xlr-lightbox-on .xlr-focal-article img {
       cursor: zoom-in !important;
     }
 
     /* Paragraph Focus Mode (A4) */
-    html.xlr-active.xlr-focus-mode [data-testid="twitterArticleRichTextView"] div[data-block="true"],
-    html.xlr-active.xlr-focus-mode [data-testid="longformRichTextComponent"] div[data-block="true"],
-    html.xlr-active.xlr-focus-mode [data-testid="twitterArticleReadView"] p {
+    html.xlr-active.xlr-focus-mode .xlr-focal-article p,
+    html.xlr-active.xlr-focus-mode .xlr-focal-article div[data-block="true"],
+    html.xlr-active.xlr-focus-mode .xlr-prose-para {
       opacity: 0.42;
       transition: opacity 0.2s ease;
     }
-    html.xlr-active.xlr-focus-mode [data-testid="twitterArticleRichTextView"] div[data-block="true"]:hover,
-    html.xlr-active.xlr-focus-mode [data-testid="longformRichTextComponent"] div[data-block="true"]:hover,
-    html.xlr-active.xlr-focus-mode [data-testid="twitterArticleReadView"] p:hover {
+    html.xlr-active.xlr-focus-mode .xlr-focal-article p:hover,
+    html.xlr-active.xlr-focus-mode .xlr-focal-article div[data-block="true"]:hover,
+    html.xlr-active.xlr-focus-mode .xlr-prose-para:hover {
       opacity: 1;
     }
 
     /* Auto-Hide Sticky Top Header (B2) */
-    html.xlr-active [data-testid="primaryColumn"] > div > div:first-child {
+    html.xlr-active .xlr-sticky-header {
       transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
     }
-    html.xlr-active.xlr-header-hidden [data-testid="primaryColumn"] > div > div:first-child {
+    html.xlr-active.xlr-header-hidden .xlr-sticky-header {
       transform: translateY(-105%);
       opacity: 0;
       pointer-events: none;
@@ -526,16 +604,17 @@
     /* ==================== Left Sidebar Proxy Search Box ==================== */
     #xlr-left-search {
       display: none;
-      margin: 12px 12px 8px 0;
-      width: 220px;
-      max-width: calc(100% - 12px);
+      margin: 8px 12px 10px 8px;
+      width: calc(100% - 20px);
+      max-width: 236px;
       position: relative;
       z-index: 20;
+      flex-shrink: 0;
     }
     html.xlr-active #xlr-left-search {
       display: block;
     }
-    @media (max-width: 1265px) {
+    @media (max-width: 1180px) {
       #xlr-left-search {
         display: none !important;
       }
@@ -555,8 +634,8 @@
       box-shadow: 0 0 0 2px rgba(29, 155, 240, 0.16);
     }
     #xlr-left-search svg {
-      width: 16px;
-      height: 16px;
+      width: 15px;
+      height: 15px;
       flex: 0 0 auto;
       color: var(--xlr-muted);
     }
@@ -566,7 +645,7 @@
       outline: none;
       background: transparent;
       color: var(--xlr-fg);
-      font-size: 14px;
+      font-size: 13.5px;
       font-family: var(--xlr-font-latin), var(--xlr-font-cjk), sans-serif;
     }
     #xlr-left-search input::placeholder {
@@ -595,20 +674,16 @@
       display: flex;
       align-items: center;
       flex-wrap: wrap;
-      gap: 12px;
-      margin: 12px auto 16px auto;
+      gap: 10px;
+      margin: 12px auto 8px auto;
       max-width: calc(var(--xlr-measure) + 64px);
-      padding: 8px 32px;
+      width: 100%;
+      padding: 4px 32px;
       box-sizing: border-box;
       font-family: var(--xlr-font-latin), var(--xlr-font-cjk), sans-serif;
-      font-size: 13px;
+      font-size: 12.5px;
       color: var(--xlr-muted);
       font-variant-numeric: tabular-nums;
-    }
-    @media (min-width: 1400px) {
-      html.xlr-active.xlr-has-toc #xlr-meta-bar {
-        transform: translateX(-76px);
-      }
     }
     #xlr-meta-bar .xlr-meta-pill {
       display: inline-flex;
@@ -623,14 +698,14 @@
     /* ==================== Right-Side Floating Auto TOC (B1) ==================== */
     #xlr-toc {
       position: fixed;
-      top: 92px;
-      right: 28px;
+      top: 86px;
+      right: 24px;
       width: 224px;
-      max-height: calc(100vh - 180px);
+      max-height: calc(100vh - 170px);
       overflow-y: auto;
       padding: 12px 14px;
       border-radius: 14px;
-      background: color-mix(in srgb, var(--xlr-bg) 86%, transparent);
+      background: color-mix(in srgb, var(--xlr-bg) 88%, transparent);
       backdrop-filter: blur(12px);
       -webkit-backdrop-filter: blur(12px);
       border: 1px solid var(--xlr-border);
@@ -699,14 +774,10 @@
     }
     #xlr-comments-bar {
       max-width: calc(var(--xlr-measure) + 64px);
+      width: 100%;
       margin: 24px auto 32px auto;
       padding: 0 32px;
       box-sizing: border-box;
-    }
-    @media (min-width: 1400px) {
-      html.xlr-active.xlr-has-toc #xlr-comments-bar {
-        transform: translateX(-76px);
-      }
     }
     #xlr-comments-bar button {
       width: 100%;
@@ -1046,8 +1117,81 @@
   `);
 
   // ============================================================================
-  // Apply CSS Variables & Classes
+  // DOM Marking & CSS Variable Sync
   // ============================================================================
+
+  function clearLayoutMarkers() {
+    const classes = [
+      'xlr-main',
+      'xlr-main-grid',
+      'xlr-aside',
+      'xlr-shell',
+      'xlr-left-rail',
+      'xlr-sticky-header',
+      'xlr-focal-article',
+      'xlr-prose',
+      'xlr-prose-para',
+      'xlr-quote-card',
+      'xlr-reply-item',
+      'xlr-reply-hidden',
+    ];
+    for (const cls of classes) {
+      document.querySelectorAll(`.${cls}`).forEach((el) => el.classList.remove(cls));
+    }
+  }
+
+  function applyLayoutMarkers() {
+    clearLayoutMarkers();
+    if (!state.active) return null;
+
+    const layout = findLayoutNodes();
+    if (!layout || !layout.main) return null;
+
+    layout.main.classList.add('xlr-main');
+    if (layout.mainGrid) layout.mainGrid.classList.add('xlr-main-grid');
+    if (layout.aside) layout.aside.classList.add('xlr-aside');
+    if (layout.shell) layout.shell.classList.add('xlr-shell');
+    if (layout.leftRail) layout.leftRail.classList.add('xlr-left-rail');
+    if (layout.stickyHeader) layout.stickyHeader.classList.add('xlr-sticky-header');
+
+    const focal = findFocalArticle(layout);
+    if (focal) {
+      focal.classList.add('xlr-focal-article');
+
+      // Mark nested quote tweets
+      focal.querySelectorAll('article, [data-testid="quoteTweet"]').forEach((qt) => {
+        if (qt !== focal) qt.classList.add('xlr-quote-card');
+      });
+
+      // Mark prose containers inside focal article (excluding nested quotes & UI buttons)
+      const proseNodes = focal.querySelectorAll(
+        '[data-testid="tweetText"], [data-testid="twitterArticleRichTextView"], [data-testid="longformRichTextComponent"], .font-article, [lang], p, blockquote, ul, ol'
+      );
+      proseNodes.forEach((el) => {
+        if (el.closest('.xlr-quote-card') || el.closest('button') || el.closest('nav')) return;
+        const tag = el.tagName.toLowerCase();
+        if (['h1', 'h2', 'h3'].includes(tag)) return;
+        const txt = (el.innerText || '').trim();
+        if (txt.length >= 16 || tag === 'p' || el.classList.contains('font-article')) {
+          el.classList.add('xlr-prose');
+          if (tag === 'p' || (tag === 'div' && el.hasAttribute('data-block'))) {
+            el.classList.add('xlr-prose-para');
+          }
+        }
+      });
+    }
+
+    // Mark reply items for alignment & collapse
+    if (layout.mode === 'new') {
+      layout.main.querySelectorAll('div[role="article"]').forEach((rep) => {
+        if (!focal || !focal.contains(rep)) {
+          rep.classList.add('xlr-reply-item');
+        }
+      });
+    }
+
+    return { layout, focal };
+  }
 
   function applySettingsToDom() {
     const root = document.documentElement;
@@ -1124,14 +1268,10 @@
     }, duration);
   }
 
-  function ensureLeftSearchBox() {
-    const header = document.querySelector('header[role="banner"]');
-    if (!header) return;
+  function ensureLeftSearchBox(layout) {
+    const rail = layout?.leftRail || document.querySelector('.xlr-left-rail') || document.querySelector('header[role="banner"]');
+    if (!rail) return;
     if (document.getElementById('xlr-left-search')) return;
-
-    const nav = header.querySelector('nav[role="navigation"]');
-    const targetParent = nav ? nav.parentElement : header;
-    if (!targetParent) return;
 
     const wrap = document.createElement('div');
     wrap.id = 'xlr-left-search';
@@ -1153,10 +1293,17 @@
       window.location.href = `${location.origin}/search?q=${encodeURIComponent(q)}&src=typed_query`;
     });
 
-    if (nav && nav.nextSibling) {
-      targetParent.insertBefore(wrap, nav.nextSibling);
+    // Place cleanly right below logo (h1) in New X, or after nav in Classic X
+    const logoH1 = rail.querySelector(':scope > h1');
+    if (logoH1 && logoH1.nextSibling) {
+      rail.insertBefore(wrap, logoH1.nextSibling);
     } else {
-      targetParent.appendChild(wrap);
+      const nav = rail.querySelector('nav');
+      if (nav && nav.parentElement) {
+        nav.parentElement.insertBefore(wrap, nav.nextSibling);
+      } else {
+        rail.appendChild(wrap);
+      }
     }
   }
 
@@ -1247,18 +1394,13 @@
     return { totalUnits, minutes };
   }
 
-  function renderReadingMeta() {
+  function renderReadingMeta(focal) {
     const old = document.getElementById('xlr-meta-bar');
     if (old) old.remove();
-    if (!state.active || !settings.showReadingMeta) return;
+    if (!state.active || !settings.showReadingMeta || !focal) return;
 
-    const article = findArticleContainer();
-    const focal = findFocalTweet();
-    const target = article || focal;
-    if (!target) return;
-
-    const text = target.innerText || '';
-    if (text.trim().length < 60) return;
+    const text = getFocalPureText(focal);
+    if (text.length < 60) return;
 
     const { totalUnits, minutes } = countWordsAndTime(text);
     const bar = document.createElement('div');
@@ -1268,10 +1410,10 @@
       <span class="xlr-meta-pill">约 ${totalUnits.toLocaleString()} 字</span>
       <span class="xlr-meta-pill">预计阅读 ${minutes} 分钟</span>
     `;
-    target.parentElement?.insertBefore(bar, target);
+    focal.parentElement?.insertBefore(bar, focal);
   }
 
-  function buildToc() {
+  function buildToc(focal) {
     let tocEl = document.getElementById('xlr-toc');
     if (!tocEl) {
       tocEl = document.createElement('aside');
@@ -1280,22 +1422,17 @@
     }
 
     state.tocItems = [];
-    if (!state.active || !settings.showToc) {
+    if (!state.active || !settings.showToc || !focal) {
       tocEl.innerHTML = '';
       applySettingsToDom();
       return;
     }
 
-    const article = findArticleContainer();
-    if (!article) {
-      tocEl.innerHTML = '';
-      applySettingsToDom();
-      return;
-    }
-
-    const headings = Array.from(article.querySelectorAll('h1, h2, h3')).filter(
-      (h) => h.textContent && h.textContent.trim().length > 0
-    );
+    const headings = Array.from(focal.querySelectorAll('h1, h2, h3')).filter((h) => {
+      if (h.classList.contains('sr-only')) return false;
+      if (h.closest('.xlr-quote-card')) return false;
+      return h.textContent && h.textContent.trim().length > 0;
+    });
 
     if (headings.length < 2) {
       tocEl.innerHTML = '';
@@ -1344,8 +1481,7 @@
         break;
       }
     }
-    const links = document.querySelectorAll('#xlr-toc a[data-target-id]');
-    links.forEach((a) => {
+    document.querySelectorAll('#xlr-toc a[data-target-id]').forEach((a) => {
       a.classList.toggle('xlr-toc-active', a.dataset.targetId === activeId);
     });
   }
@@ -1354,42 +1490,49 @@
   // Comment Section Collapse (B3)
   // ============================================================================
 
-  function applyCommentCollapse() {
-    const oldBar = document.getElementById('xlr-comments-bar');
-    if (oldBar) oldBar.remove();
+  function applyCommentCollapse(layout, focal) {
+    document.getElementById('xlr-comments-bar')?.remove();
     document.querySelectorAll('.xlr-reply-hidden').forEach((el) => el.classList.remove('xlr-reply-hidden'));
 
-    if (!state.active || !settings.collapseComments) return;
+    if (!state.active || !settings.collapseComments || !layout || !focal) return;
 
-    const focal = findFocalTweet();
-    if (!focal) return;
-    const focalCell = focal.closest('[data-testid="cellInnerDiv"]');
-    if (!focalCell || !focalCell.parentElement) return;
+    let replyNodes = [];
+    let insertAnchor = null;
 
-    const cells = Array.from(focalCell.parentElement.children).filter(
-      (el) => el.getAttribute && el.getAttribute('data-testid') === 'cellInnerDiv'
-    );
-    const focalIndex = cells.indexOf(focalCell);
-    if (focalIndex === -1) return;
+    if (layout.mode === 'new') {
+      replyNodes = Array.from(layout.main.querySelectorAll('.xlr-reply-item'));
+      insertAnchor = replyNodes[0] || null;
+    } else {
+      const focalCell = focal.closest('[data-testid="cellInnerDiv"]');
+      if (focalCell && focalCell.parentElement) {
+        const cells = Array.from(focalCell.parentElement.children).filter(
+          (el) => el.getAttribute && el.getAttribute('data-testid') === 'cellInnerDiv'
+        );
+        const idx = cells.indexOf(focalCell);
+        if (idx !== -1) {
+          replyNodes = cells.slice(idx + 1);
+          insertAnchor = replyNodes[0] || null;
+        }
+      }
+    }
 
-    const replyCells = cells.slice(focalIndex + 1);
-    if (!replyCells.length) return;
+    if (!replyNodes.length || !insertAnchor || !insertAnchor.parentElement) return;
 
     if (!state.commentsExpanded) {
-      replyCells.forEach((cell) => cell.classList.add('xlr-reply-hidden'));
+      replyNodes.forEach((node) => node.classList.add('xlr-reply-hidden'));
     }
 
     const bar = document.createElement('div');
     bar.id = 'xlr-comments-bar';
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.textContent = state.commentsExpanded ? '收起评论区' : `展开评论区（当前已加载 ${replyCells.length} 条）`;
+    btn.textContent = state.commentsExpanded ? '收起评论区' : `展开评论区（当前已加载 ${replyNodes.length} 条）`;
     btn.addEventListener('click', () => {
       state.commentsExpanded = !state.commentsExpanded;
-      applyCommentCollapse();
+      applyCommentCollapse(layout, focal);
     });
     bar.appendChild(btn);
-    focalCell.parentElement.insertBefore(bar, focalCell.nextSibling);
+    insertAnchor.parentElement.insertBefore(bar, insertAnchor);
   }
 
   // ============================================================================
@@ -1460,18 +1603,17 @@
 
   function nodeToMarkdown(node) {
     if (!node) return '';
-    if (node.nodeType === Node.TEXT_NODE) {
-      return node.nodeValue || '';
-    }
+    if (node.nodeType === Node.TEXT_NODE) return node.nodeValue || '';
     if (node.nodeType !== Node.ELEMENT_NODE) return '';
 
     const tag = node.tagName.toLowerCase();
-    if (['script', 'style', 'svg', 'button'].includes(tag)) return '';
+    if (['script', 'style', 'svg', 'button', 'nav'].includes(tag)) return '';
+    if (node.classList?.contains('sr-only')) return '';
 
     if (tag === 'img') {
       const src = node.getAttribute('src') || '';
       const alt = node.getAttribute('alt') || '';
-      if (src.includes('emoji')) return alt;
+      if (src.includes('emoji') || src.includes('profile_images')) return alt;
       return src ? `\n\n![${alt}](${src})\n\n` : '';
     }
 
@@ -1491,13 +1633,11 @@
     if (tag === 'code' && node.parentElement?.tagName.toLowerCase() !== 'pre') {
       return `\`${childrenMd.trim()}\``;
     }
-    if (tag === 'pre') {
-      return `\n\n\`\`\`\n${node.innerText.trim()}\n\`\`\`\n\n`;
-    }
+    if (tag === 'pre') return `\n\n\`\`\`\n${node.innerText.trim()}\n\`\`\`\n\n`;
     if (tag === 'h1') return `\n\n# ${childrenMd.trim()}\n\n`;
     if (tag === 'h2') return `\n\n## ${childrenMd.trim()}\n\n`;
     if (tag === 'h3') return `\n\n### ${childrenMd.trim()}\n\n`;
-    if (tag === 'blockquote') {
+    if (tag === 'blockquote' || node.classList?.contains('xlr-quote-card')) {
       const lines = childrenMd
         .trim()
         .split('\n')
@@ -1514,39 +1654,13 @@
   }
 
   function exportCurrentMarkdown() {
-    const article = findArticleContainer();
-    const focal = findFocalTweet();
-    const parts = [];
-
-    const titleEl = document.querySelector('[data-testid="twitter-article-title"]');
-    if (titleEl && titleEl.textContent.trim()) {
-      parts.push(`# ${titleEl.textContent.trim()}`);
+    const focal = findFocalArticle();
+    if (!focal) {
+      showToast('未检测到可导出的正文内容');
+      return;
     }
 
-    if (article) {
-      const rich =
-        article.querySelector('[data-testid="twitterArticleRichTextView"]') ||
-        article.querySelector('[data-testid="longformRichTextComponent"]') ||
-        article;
-      parts.push(nodeToMarkdown(rich));
-    } else if (focal) {
-      const tweetText = focal.querySelector('[data-testid="tweetText"]');
-      if (tweetText) parts.push(nodeToMarkdown(tweetText));
-
-      const imgs = Array.from(focal.querySelectorAll('[data-testid="tweetPhoto"] img'));
-      imgs.forEach((img) => {
-        if (img.src) parts.push(`![](${img.src})`);
-      });
-
-      const quote = focal.querySelector('[data-testid="quoteTweet"]');
-      if (quote) {
-        const qtText = quote.innerText.trim().split('\n').map((l) => `> ${l}`).join('\n');
-        if (qtText) parts.push(qtText);
-      }
-    }
-
-    const md = parts
-      .join('\n\n')
+    const md = nodeToMarkdown(focal)
       .replace(/\n{3,}/g, '\n\n')
       .trim();
 
@@ -1665,10 +1779,8 @@
       if (!state.active || !settings.enableLightbox) return;
       const img = e.target.closest('img');
       if (!img) return;
-      const inArticle = img.closest('[data-testid="twitterArticleReadView"]');
-      const inFocalPhoto = img.closest('.xlr-focal-tweet [data-testid="tweetPhoto"]');
-      if (!inArticle && !inFocalPhoto) return;
-      if (img.src.includes('emoji') || img.width < 80) return;
+      if (!img.closest('.xlr-focal-article')) return;
+      if (img.src.includes('emoji') || img.src.includes('profile_images') || img.width < 100) return;
 
       e.preventDefault();
       e.stopPropagation();
@@ -1692,7 +1804,7 @@
     drawer.id = 'xlr-settings-drawer';
     drawer.innerHTML = `
       <div class="xlr-drawer-head">
-        <h3>X Longform Reader <span>v26.1228.1</span></h3>
+        <h3>X Longform Reader <span>${VERSION}</span></h3>
         <button type="button" class="xlr-drawer-close" aria-label="关闭">✕</button>
       </div>
       <div class="xlr-drawer-body">
@@ -1813,13 +1925,10 @@
       const target = e.target;
       const key = target.dataset.key;
       if (!key) return;
-      if (target.type === 'checkbox') {
-        settings[key] = target.checked;
-      } else if (target.type === 'range') {
-        settings[key] = Number(target.value);
-      } else {
-        settings[key] = target.value;
-      }
+      if (target.type === 'checkbox') settings[key] = target.checked;
+      else if (target.type === 'range') settings[key] = Number(target.value);
+      else settings[key] = target.value;
+
       saveSettings();
       syncDrawerLabels();
       applySettingsToDom();
@@ -1918,18 +2027,10 @@
   // Lifecycle & SPA Observer
   // ============================================================================
 
-  function markFocalTweet() {
-    document.querySelectorAll('.xlr-focal-tweet').forEach((el) => el.classList.remove('xlr-focal-tweet'));
-    if (!state.active) return;
-    const focal = findFocalTweet();
-    if (focal) focal.classList.add('xlr-focal-tweet');
-  }
-
   function cleanupPageEnhancements() {
     document.getElementById('xlr-meta-bar')?.remove();
     document.getElementById('xlr-comments-bar')?.remove();
-    document.querySelectorAll('.xlr-reply-hidden').forEach((el) => el.classList.remove('xlr-reply-hidden'));
-    document.querySelectorAll('.xlr-focal-tweet').forEach((el) => el.classList.remove('xlr-focal-tweet'));
+    clearLayoutMarkers();
     const toc = document.getElementById('xlr-toc');
     if (toc) toc.innerHTML = '';
     state.tocItems = [];
@@ -1941,12 +2042,13 @@
       cleanupPageEnhancements();
       return;
     }
-    ensureLeftSearchBox();
+    const res = applyLayoutMarkers();
+    if (!res) return;
+    ensureLeftSearchBox(res.layout);
     ensureProgressBar();
-    markFocalTweet();
-    renderReadingMeta();
-    buildToc();
-    applyCommentCollapse();
+    renderReadingMeta(res.focal);
+    buildToc(res.focal);
+    applyCommentCollapse(res.layout, res.focal);
     checkAndOfferResume();
   }
 
@@ -2000,14 +2102,29 @@
     ensureProgressBar();
     window.addEventListener('scroll', onScroll, { passive: true });
 
+    let selfMutating = false;
     const observer = new MutationObserver(() => {
+      if (selfMutating) return;
       if (isCandidateUrl()) {
-        scheduleEvaluate(350);
+        scheduleEvaluate(400);
       } else if (state.active) {
         scheduleEvaluate(120);
       }
     });
     observer.observe(document.body, { childList: true, subtree: true });
+
+    // Wrap enhanceCurrentPage to avoid self-trigger loops
+    const origEnhance = enhanceCurrentPage;
+    enhanceCurrentPage = () => {
+      selfMutating = true;
+      try {
+        origEnhance();
+      } finally {
+        setTimeout(() => {
+          selfMutating = false;
+        }, 60);
+      }
+    };
 
     if (typeof GM_registerMenuCommand === 'function') {
       GM_registerMenuCommand('切换沉浸阅读模式 (Alt+R)', toggleReadingMode);
