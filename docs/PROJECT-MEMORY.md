@@ -1,0 +1,76 @@
+# 项目记忆 · tampermonkey-scripts / X Longform Reader
+
+> 本文件是随仓库走的项目记忆（第一层）。换机器、换 Bot 都先读这一份，
+> 再看根目录 `CHANGELOG.md` 的逐版明细。本次收束基线：`v26.1228.6`，
+> 提交 `a2baa17`，脚本 SHA-256 `f6971a3d95e9addaf27a954020c018005c8278916ca2c8323ccd6749d8e882fc`。
+
+## 三层记忆分工
+
+| 层 | 位置 | 存什么 | 谁读 |
+| :--- | :--- | :--- | :--- |
+| 第一层 · 仓库真源 | `README.md`、`CHANGELOG.md`、脚本头 `@version`、`docs/PROJECT-MEMORY.md` | 对外事实：版本号、功能、安装链接、维护要点 | 人、任何接手的 Agent、GitHub 访客 |
+| 第二层 · 本地工作记忆 | `.alma/project-state.md`（已 gitignore，不入库） | 本机进行中的状态：待办、临时验收记录、下一步 | 本机 Agent 会话 |
+| 第三层 · Alma 长期记忆 | `~/.config/alma/MEMORY.md` 一行索引 + `~/.config/alma/memory/tampermonkey-scripts.md` 细节 + 当日 `memory/YYYY-MM-DD.md` | 跨项目可复用的教训与协作口径 | 小鲸鱼主会话 |
+
+规矩：第一层只写已发布、已验证的事实；推测和半成品只进第二、三层。
+版本号变更必须五处同步：脚本 `@version`、`VERSION` 常量、根 `README.md`、
+脚本 `README.md`、`CHANGELOG.md`，然后打同名 tag 推送。
+
+## 当前状态（v26.1228.6，2026-12-28 收束）
+
+- 唯一脚本：`scripts/x-longform-reader/x-longform-reader.user.js`（3240 行，单文件）。
+- 发布形态：GitHub `main` + tag `v26.1228.6`，`@updateURL`/`@downloadURL`
+  指向 raw 直链，油猴可自动更新。
+- 版本规范：CalVer `vYY.MMDD.MICRO`。
+
+## 架构要点（改代码前先看）
+
+- **排版底座**：`ic` 单位行宽（默认 40ic，可调 30–56ic，随字号等比）；
+  `text-autospace`、`text-wrap: pretty/balance`、`tabular-nums`。
+- **字体栈铁律**：Latin 与 CJK 栈末尾**不得**放通用族名
+  （`sans-serif`/`serif`），否则 CJK 字形被提前截断、自定义中文字体
+  与 `--xlr-font-cjk` 永不生效（v26.1228.4 修复的隐蔽 bug）。
+- **双引擎 DOM**：同时兼容 X 新版 Tailwind/Base UI 语义 DOM
+  （`<main>`/`<aside>`/`.font-article`）与旧版 `data-testid`。
+- **主题接管范围**：`--x-*` 语义变量只在 `html.xlr-active.xlr-themed`
+  作用域内接管到阅读主题；浅色 `auto-paper` 同样适用；`native`
+  主题与阅读模式关闭时零污染。这是历次「颜色穿透」修复的统一口径。
+- **长推文虚拟分段**：纯文本容器按空行钻到最里层 span 链切段
+  （移动原节点，停用无损还原）；单换行中文长推文有兜底分段；
+  X 新版独立文本节点形态同样处理。导出 MD 时虚拟段落必须补回
+  `\n\n`（v26.1228.6 修复的段落粘连）。
+- **灯箱多图**：点击传 `img.currentSrc || img.src`，按去掉 `?name=`
+  的规范化 URL 匹配索引并去重，禁止直接用 DOM 序号（srcset 会错位）。
+- **行宽锁**：覆盖 `--x-timeline-max-width` 解除 X 内部 600px 锁死，
+  行宽滑块才真正生效。
+- **顶栏真名**：新版粘性顶栏是 `x-page-header-surface`
+  （旧写法 `.x-page-head` 永不命中，已纠正并留 sticky 兜底）。
+- **性能口径**：DOM 标记幂等增量、文本提取用 `textContent` 零重排、
+  元信息与目录签名缓存；3 万字长文全套交互须 ≤2 秒。
+
+## 功能版图速查
+
+大画布布局（左栏保留 + 搜索迁移 + 右栏隐藏）、5 套主题、三分栏设置面板
+（排版/外观/增强，打开时可滚动正文实时预览）、禅模式 `Z`、多图灯箱画廊、
+划词微浮窗、自动目录 TOC（跟随滚动 + 阅读百分比）、断点续读（本地 60 篇）、
+净版 Markdown 导出、评论折叠、右下 Grok 浮窗避让、目录跳转 `scroll-margin-top`。
+
+快捷键：`Alt+R` 阅读模式、`Alt+,` 设置面板、`[`/`]` 字号、`J`/`K` 章节、
+`T` 目录、`Z` 禅模式、灯箱内 `←`/`→`、`Esc` 关闭。
+
+## 发版清单（每版照走）
+
+1. 改脚本 `@version` 与 `VERSION` 常量（CalVer 当日递增 MICRO）。
+2. 同步根 `README.md`、脚本 `README.md` 的当前版本；`CHANGELOG.md` 顶部加新版条目。
+3. `node --check` 语法校验通过。
+4. 真实浏览器验收：独立测试页点击断言 + 截图自检，**不碰用户原有标签页**；
+   测完还原用户设置、清理临时文件与 MISSION 文件。
+5. 中文提交信息（`feat/fix(scope): 描述 (vYY.MMDD.N)`），推 `main` 并打同名 tag。
+6. 核对远端 `main` 与 tag 指向一致、五处版本号一致后再汇报。
+
+## 协作口径（枫枫定，跨版本有效）
+
+- 先读本文件和 CHANGELOG 再动手；按 MISSION 方案逐项执行、逐条验收汇报。
+- 验收用 ego-browser 独立测试页：真实点击、断言、截图视觉自检三件套缺一不可。
+- 任何时候不打印 token/密钥；不动 Orca/Cindy 私有记忆目录。
+- 报告只报结论与关键路径，细节落本文件或 CHANGELOG，不在聊天里堆日志。
