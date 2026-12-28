@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         X Longform Reader
 // @namespace    https://github.com/itsfengfeng/tampermonkey-scripts
-// @version      26.1228.3
-// @description  专为 X (Twitter) 桌面端长文与长推文打造的现代排版与沉浸阅读增强脚本
+// @version      26.1228.4
+// @description  专为 X (Twitter) 桌面端长文与长推文打造的现代排版与沉浸阅读增强脚本（遵循 Cuvii Web 字体排版原则）
 // @author       itsfengfeng
 // @match        https://x.com/*
 // @match        https://twitter.com/*
@@ -22,31 +22,44 @@
 (() => {
   'use strict';
 
-  const VERSION = 'v26.1228.3';
+  const VERSION = 'v26.1228.4';
 
   const STORAGE_KEYS = {
-    SETTINGS: 'xlr_settings_v1',
+    SETTINGS: 'xlr_settings_v2',
+    LEGACY_SETTINGS: 'xlr_settings_v1',
     PROGRESS: 'xlr_progress_v1',
   };
 
+  // NOTE: latin & cjk stacks intentionally omit trailing generic families (sans-serif / serif)
+  // so that --xlr-font-cjk is ALWAYS reachable for CJK glyphs before falling back to --xlr-font-generic.
   const FONT_PRESETS = {
     sans: {
       label: '无衬线 · 现代清透',
-      latin: "'Inter', 'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
-      cjk: "'PingFang SC', 'HarmonyOS Sans SC', 'Noto Sans SC', 'Source Han Sans SC', 'Microsoft YaHei', sans-serif",
-      mono: "'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+      latin: "'Inter', 'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI'",
+      cjk: "'PingFang SC', 'HarmonyOS Sans SC', 'Noto Sans SC', 'Source Han Sans SC', 'Microsoft YaHei'",
+      mono: "'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Consolas",
+      generic: 'sans-serif',
     },
     serif: {
       label: '衬线体 · 纸书质感',
-      latin: "'Newsreader', 'Lora', Georgia, 'Times New Roman', serif",
-      cjk: "'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', 'STSong', serif",
-      mono: "'JetBrains Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+      latin: "'Newsreader', 'Lora', Georgia, 'Times New Roman'",
+      cjk: "'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', 'STSong', 'SimSun'",
+      mono: "'JetBrains Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, Menlo, Consolas",
+      generic: 'serif',
+    },
+    wenkai: {
+      label: '文楷体 · 温和散文',
+      latin: "'Inter', Georgia",
+      cjk: "'LXGW WenKai', 'LXGW WenKai Screen', 'Kaiti SC', 'STKaiti', 'KaiTi'",
+      mono: "'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas",
+      generic: 'serif',
     },
     system: {
       label: '系统原生',
-      latin: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif",
-      cjk: "'PingFang SC', 'Microsoft YaHei', sans-serif",
-      mono: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+      latin: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial",
+      cjk: "'PingFang SC', 'Microsoft YaHei'",
+      mono: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas",
+      generic: 'sans-serif',
     },
   };
 
@@ -54,7 +67,7 @@
     autoEnable: true,
     optimizeLongPosts: true,
     longPostThreshold: 120,
-    paperTheme: true,
+    themePreset: 'auto-paper', // 'auto-paper' | 'warm-sepia' | 'mint-eye' | 'midnight' | 'native'
     fontPreset: 'sans',
     customLatinFont: '',
     customCjkFont: '',
@@ -64,8 +77,11 @@
     lineHeight: 1.78,
     measure: 40, // ic
     paraGap: 1.15, // em
+    letterSpacing: 0.005, // em
+    firstLineIndent: false,
     wideMedia: true,
     focusMode: false,
+    hideFloatingWidgets: true,
     showToc: true,
     showProgressBar: true,
     showReadingMeta: true,
@@ -84,7 +100,7 @@
     pageKind: 'none', // 'article' | 'longpost' | 'status' | 'none'
     active: false,
     manualOverride: new Map(),
-    themeMode: 'light', // 'light' | 'dim' | 'dark'
+    nativeThemeMode: 'light', // 'light' | 'dim' | 'dark'
     tocItems: [],
     tocSignature: '',
     metaSignature: '',
@@ -92,8 +108,10 @@
     commentsExpanded: false,
     lastScrollY: window.scrollY,
     headerHidden: false,
+    progressPct: 0,
     progressRestoredFor: null,
     settingsOpen: false,
+    settingsTab: 'type', // 'type' | 'theme' | 'extra'
     lightboxOpen: false,
     selfMutating: false,
   };
@@ -107,6 +125,14 @@
       const raw = GM_getValue(STORAGE_KEYS.SETTINGS, null);
       if (raw && typeof raw === 'object') return { ...DEFAULT_SETTINGS, ...raw };
       if (typeof raw === 'string') return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+
+      // Migrate v1 settings if present
+      const legacy = GM_getValue(STORAGE_KEYS.LEGACY_SETTINGS, null);
+      if (legacy && typeof legacy === 'object') {
+        const migrated = { ...DEFAULT_SETTINGS, ...legacy };
+        if (legacy.paperTheme === false) migrated.themePreset = 'native';
+        return migrated;
+      }
     } catch (_) {
       // ignore
     }
@@ -180,9 +206,9 @@
     return 0.2126 * r + 0.7152 * g + 0.0722 * b;
   }
 
-  function detectThemeMode() {
-    if (document.documentElement.classList.contains('xlr-active') && document.documentElement.classList.contains('xlr-paper')) {
-      return state.themeMode;
+  function detectNativeThemeMode() {
+    if (document.documentElement.classList.contains('xlr-active') && document.documentElement.classList.contains('xlr-themed')) {
+      return state.nativeThemeMode;
     }
     const htmlLum = parseRgbLuminance(getComputedStyle(document.documentElement).backgroundColor);
     const bodyLum = parseRgbLuminance(getComputedStyle(document.body).backgroundColor);
@@ -190,6 +216,14 @@
     if (lum > 180) return 'light';
     if (lum > 18) return 'dim';
     return 'dark';
+  }
+
+  function stripTrailingGeneric(fontStr) {
+    return fontStr
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => s && !/^(sans-serif|serif|monospace|system-ui|ui-sans-serif|ui-serif)$/i.test(s))
+      .join(', ');
   }
 
   // ============================================================================
@@ -208,6 +242,7 @@
         leftRail: document.querySelector('header[role="banner"]'),
         stickyHeader: classicPrimary.querySelector(':scope > div > div:first-child'),
         timelineWrap: null,
+        floatingDock: null,
       };
     }
 
@@ -230,6 +265,8 @@
       main.querySelector('section ul')?.parentElement ||
       main.querySelector('[class*="--x-timeline-max-width"]') ||
       null;
+    const grokBtn = document.querySelector('button[aria-label*="Grok"]');
+    const floatingDock = grokBtn ? grokBtn.closest('div.fixed') : null;
 
     return {
       mode: 'new',
@@ -240,6 +277,7 @@
       leftRail,
       stickyHeader,
       timelineWrap,
+      floatingDock,
     };
   }
 
@@ -274,12 +312,15 @@
     return articles[0] || null;
   }
 
-  // Fast, zero-reflow text extraction using textContent
   function getFocalPureText(focal) {
     if (!focal) return '';
     const articleBody = focal.querySelector('.x-article-body');
     if (articleBody) {
       return (articleBody.textContent || '').trim();
+    }
+    const lead = focal.querySelector('[data-testid="tweetText"], .whitespace-pre-wrap');
+    if (lead && !lead.closest('.xlr-quote-card')) {
+      return (lead.textContent || '').trim();
     }
     const clone = focal.cloneNode(true);
     clone.querySelectorAll('article, [data-testid="quoteTweet"], button, svg, nav, style, script').forEach((el) => el.remove());
@@ -333,16 +374,18 @@
 
   GM_addStyle(`
     :root {
-      --xlr-font-latin: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-      --xlr-font-cjk: 'PingFang SC', 'HarmonyOS Sans SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
-      --xlr-font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --xlr-font-latin: 'Inter', 'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI';
+      --xlr-font-cjk: 'PingFang SC', 'HarmonyOS Sans SC', 'Noto Sans SC', 'Source Han Sans SC', 'Microsoft YaHei';
+      --xlr-font-mono: 'JetBrains Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, Menlo, Consolas;
+      --xlr-font-generic: sans-serif;
+
       --xlr-font-size: 17px;
       --xlr-font-weight: 430;
       --xlr-line-height: 1.78;
-      --xlr-measure: 40ic;
       --xlr-measure-n: 40;
       --xlr-measure-px: calc(var(--xlr-measure-n) * var(--xlr-font-size));
       --xlr-para-gap: 1.15em;
+      --xlr-letter-spacing: 0.005em;
 
       --xlr-bg: #FAF9F5;
       --xlr-fg: #1F2328;
@@ -351,27 +394,67 @@
       --xlr-surface-hover: #E8E5DC;
       --xlr-border: rgba(31, 35, 40, 0.09);
       --xlr-accent: #1D9BF0;
+      --xlr-link: #1A6FB3;
       --xlr-shadow: 0 8px 30px rgba(0, 0, 0, 0.08);
     }
 
-    html.xlr-theme-dim {
+    /* Theme Presets */
+    html.xlr-palette-dim {
       --xlr-bg: #17212B;
       --xlr-fg: #DCE3EA;
       --xlr-muted: #8B9BB0;
       --xlr-surface: #1F2C3A;
       --xlr-surface-hover: #273748;
       --xlr-border: rgba(220, 227, 234, 0.10);
+      --xlr-link: #6CB8F6;
       --xlr-shadow: 0 8px 30px rgba(0, 0, 0, 0.35);
     }
 
-    html.xlr-theme-dark {
+    html.xlr-palette-dark {
       --xlr-bg: #141619;
       --xlr-fg: #E2E5E9;
       --xlr-muted: #8E96A0;
       --xlr-surface: #1D2025;
       --xlr-surface-hover: #262A31;
       --xlr-border: rgba(226, 229, 233, 0.10);
+      --xlr-link: #74B9FF;
       --xlr-shadow: 0 8px 30px rgba(0, 0, 0, 0.5);
+    }
+
+    html.xlr-palette-sepia {
+      --xlr-bg: #F4ECD8;
+      --xlr-fg: #2C241B;
+      --xlr-muted: #6E5F4D;
+      --xlr-surface: #EAE0C8;
+      --xlr-surface-hover: #E0D3B6;
+      --xlr-border: rgba(44, 36, 27, 0.11);
+      --xlr-accent: #B45309;
+      --xlr-link: #9A4A10;
+      --xlr-shadow: 0 8px 30px rgba(44, 36, 27, 0.12);
+    }
+
+    html.xlr-palette-mint {
+      --xlr-bg: #EEF4EE;
+      --xlr-fg: #1E2A22;
+      --xlr-muted: #526658;
+      --xlr-surface: #E2ECE2;
+      --xlr-surface-hover: #D5E3D6;
+      --xlr-border: rgba(30, 42, 34, 0.10);
+      --xlr-accent: #1F7A4C;
+      --xlr-link: #196B42;
+      --xlr-shadow: 0 8px 30px rgba(30, 42, 34, 0.10);
+    }
+
+    html.xlr-palette-midnight {
+      --xlr-bg: #121821;
+      --xlr-fg: #D8E0EA;
+      --xlr-muted: #7F8FA4;
+      --xlr-surface: #1A2330;
+      --xlr-surface-hover: #233042;
+      --xlr-border: rgba(216, 224, 234, 0.10);
+      --xlr-accent: #38BDF8;
+      --xlr-link: #7DD3FC;
+      --xlr-shadow: 0 8px 30px rgba(0, 0, 0, 0.45);
     }
 
     /* ==================== Unlock New X Timeline Width Variable ==================== */
@@ -379,20 +462,21 @@
       --x-timeline-max-width: calc(var(--xlr-measure-px) + 64px) !important;
     }
 
-    /* ==================== Full-Page Paper Theme (A1) ==================== */
-    html.xlr-active.xlr-paper,
-    html.xlr-active.xlr-paper body {
+    /* ==================== Full-Page Theme Surface (A1) ==================== */
+    html.xlr-active.xlr-themed,
+    html.xlr-active.xlr-themed body {
       background-color: var(--xlr-bg) !important;
+      color: var(--xlr-fg) !important;
       min-height: 100% !important;
     }
 
-    html.xlr-active.xlr-paper .xlr-main,
-    html.xlr-active.xlr-paper .xlr-left-rail,
-    html.xlr-active.xlr-paper .xlr-shell {
+    html.xlr-active.xlr-themed .xlr-main,
+    html.xlr-active.xlr-themed .xlr-left-rail,
+    html.xlr-active.xlr-themed .xlr-shell {
       background-color: var(--xlr-bg) !important;
     }
 
-    html.xlr-active.xlr-paper .xlr-sticky-header {
+    html.xlr-active.xlr-themed .xlr-sticky-header {
       background-color: color-mix(in srgb, var(--xlr-bg) 88%, transparent) !important;
       backdrop-filter: blur(12px) !important;
       -webkit-backdrop-filter: blur(12px) !important;
@@ -402,6 +486,10 @@
     /* ==================== Layout: Keep Left, Expand Middle + Right ==================== */
     html.xlr-active .xlr-aside,
     html.xlr-active [data-testid="sidebarColumn"] {
+      display: none !important;
+    }
+
+    html.xlr-active.xlr-hide-dock .xlr-floating-dock {
       display: none !important;
     }
 
@@ -432,7 +520,6 @@
       max-width: none !important;
     }
 
-    /* New X timeline container controlled cleanly by --xlr-measure-px (scales with fontSize) */
     html.xlr-active .xlr-timeline-wrap {
       max-width: calc(var(--xlr-measure-px) + 64px) !important;
       width: 100% !important;
@@ -453,7 +540,6 @@
       box-sizing: border-box !important;
     }
 
-    /* Shift canvas slightly left when floating TOC is visible on wide screens */
     @media (min-width: 1420px) {
       html.xlr-active.xlr-has-toc .xlr-timeline-wrap,
       html.xlr-active.xlr-has-toc [data-testid="primaryColumn"] [data-testid="cellInnerDiv"] > div {
@@ -462,7 +548,6 @@
     }
 
     /* ==================== Cuvii Typography Engine (A2) ==================== */
-    /* Body prose only — explicitly exclude h1/h2/h3 so heading hierarchy is preserved */
     html.xlr-active .xlr-focal-article .x-article-body,
     html.xlr-active .xlr-focal-article .x-article-body p,
     html.xlr-active .xlr-focal-article .x-article-body li,
@@ -470,32 +555,35 @@
     html.xlr-active [data-testid="twitterArticleReadView"] p,
     html.xlr-active [data-testid="twitterArticleRichTextView"] div[data-block="true"],
     html.xlr-active .xlr-focal-article [data-testid="tweetText"] {
-      font-family: var(--xlr-font-latin), var(--xlr-font-cjk), sans-serif !important;
+      font-family: var(--xlr-font-latin), var(--xlr-font-cjk), var(--xlr-font-generic) !important;
       font-size: var(--xlr-font-size) !important;
       line-height: var(--xlr-line-height) !important;
       font-weight: var(--xlr-font-weight) !important;
+      letter-spacing: var(--xlr-letter-spacing) !important;
       text-autospace: normal;
       text-wrap: pretty;
       font-variant-numeric: tabular-nums;
+      font-kerning: normal;
+      font-feature-settings: "kern" 1, "liga" 1;
       -webkit-font-smoothing: antialiased;
       text-rendering: optimizeLegibility;
-      letter-spacing: 0.005em;
     }
 
-    html.xlr-active.xlr-paper .xlr-focal-article .x-article-body,
-    html.xlr-active.xlr-paper .xlr-focal-article .x-article-body p,
-    html.xlr-active.xlr-paper .xlr-focal-article .xlr-prose:not(h1):not(h2):not(h3),
-    html.xlr-active.xlr-paper .xlr-focal-article [data-testid="tweetText"] {
+    html.xlr-active.xlr-themed .xlr-focal-article .x-article-body,
+    html.xlr-active.xlr-themed .xlr-focal-article .x-article-body p,
+    html.xlr-active.xlr-themed .xlr-focal-article .x-article-body li,
+    html.xlr-active.xlr-themed .xlr-focal-article .xlr-prose:not(h1):not(h2):not(h3),
+    html.xlr-active.xlr-themed .xlr-focal-article [data-testid="tweetText"] {
       color: var(--xlr-fg) !important;
     }
 
-    /* Ensure inner spans inherit font-size / line-height / weight cleanly */
     html.xlr-active .xlr-focal-article .x-article-body p span,
     html.xlr-active .xlr-focal-article .xlr-prose:not(h1):not(h2):not(h3) span {
       font-family: inherit !important;
       font-size: inherit !important;
       line-height: inherit !important;
       font-weight: inherit !important;
+      letter-spacing: inherit !important;
       text-autospace: normal;
     }
 
@@ -507,7 +595,22 @@
       font-weight: 700 !important;
     }
 
-    /* Paragraph spacing (Cuvii rhythm) */
+    /* Refined subtle links inside prose */
+    html.xlr-active .xlr-focal-article .x-article-body a,
+    html.xlr-active .xlr-focal-article .xlr-prose a {
+      color: var(--xlr-link) !important;
+      text-decoration: underline !important;
+      text-decoration-color: color-mix(in srgb, var(--xlr-link) 38%, transparent) !important;
+      text-underline-offset: 0.22em !important;
+      text-decoration-thickness: 1px !important;
+      transition: text-decoration-color 0.15s ease;
+    }
+    html.xlr-active .xlr-focal-article .x-article-body a:hover,
+    html.xlr-active .xlr-focal-article .xlr-prose a:hover {
+      text-decoration-color: var(--xlr-link) !important;
+    }
+
+    /* Paragraph rhythm */
     html.xlr-active .xlr-focal-article .x-article-body p,
     html.xlr-active .xlr-focal-article .xlr-prose-para,
     html.xlr-active [data-testid="twitterArticleRichTextView"] div[data-block="true"] {
@@ -516,11 +619,27 @@
       text-wrap: pretty;
     }
 
-    /* Headings: higher specificity than body prose, inner-tight / outer-loose proximity */
+    /* Optional First-Line Indent (Chinese essay style) */
+    html.xlr-active.xlr-indent .xlr-focal-article .x-article-body p {
+      text-indent: 2em !important;
+    }
+
+    /* Lists */
+    html.xlr-active .xlr-focal-article .x-article-body ul,
+    html.xlr-active .xlr-focal-article .x-article-body ol {
+      padding-left: 1.5em !important;
+      margin-top: 0.4em !important;
+      margin-bottom: var(--xlr-para-gap) !important;
+    }
+    html.xlr-active .xlr-focal-article .x-article-body li {
+      margin-bottom: 0.45em !important;
+    }
+
+    /* Headings: inner-tight / outer-loose proximity + scroll-margin for TOC jump */
     html.xlr-active .xlr-focal-article h1,
     html.xlr-active .xlr-focal-article h1.font-article,
     html.xlr-active [data-testid="twitter-article-title"] {
-      font-family: var(--xlr-font-latin), var(--xlr-font-cjk), sans-serif !important;
+      font-family: var(--xlr-font-latin), var(--xlr-font-cjk), var(--xlr-font-generic) !important;
       font-size: calc(var(--xlr-font-size) * 1.85) !important;
       line-height: 1.24 !important;
       letter-spacing: -0.025em !important;
@@ -528,23 +647,25 @@
       text-wrap: balance !important;
       margin-top: 0.7em !important;
       margin-bottom: 0.75em !important;
+      scroll-margin-top: 76px !important;
     }
 
     html.xlr-active .xlr-focal-article h2,
     html.xlr-active .xlr-focal-article h2.font-article {
-      font-family: var(--xlr-font-latin), var(--xlr-font-cjk), sans-serif !important;
+      font-family: var(--xlr-font-latin), var(--xlr-font-cjk), var(--xlr-font-generic) !important;
       font-size: calc(var(--xlr-font-size) * 1.38) !important;
       line-height: 1.3 !important;
       letter-spacing: -0.018em !important;
       font-weight: 650 !important;
       text-wrap: balance !important;
-      margin-top: 2.2em !important;
+      margin-top: 2.25em !important;
       margin-bottom: 0.55em !important;
+      scroll-margin-top: 76px !important;
     }
 
     html.xlr-active .xlr-focal-article h3,
     html.xlr-active .xlr-focal-article h3.font-article {
-      font-family: var(--xlr-font-latin), var(--xlr-font-cjk), sans-serif !important;
+      font-family: var(--xlr-font-latin), var(--xlr-font-cjk), var(--xlr-font-generic) !important;
       font-size: calc(var(--xlr-font-size) * 1.16) !important;
       line-height: 1.36 !important;
       letter-spacing: -0.01em !important;
@@ -552,26 +673,27 @@
       text-wrap: balance !important;
       margin-top: 1.75em !important;
       margin-bottom: 0.45em !important;
+      scroll-margin-top: 76px !important;
     }
 
-    html.xlr-active.xlr-paper .xlr-focal-article h1,
-    html.xlr-active.xlr-paper .xlr-focal-article h2,
-    html.xlr-active.xlr-paper .xlr-focal-article h3 {
+    html.xlr-active.xlr-themed .xlr-focal-article h1,
+    html.xlr-active.xlr-themed .xlr-focal-article h2,
+    html.xlr-active.xlr-themed .xlr-focal-article h3 {
       color: var(--xlr-fg) !important;
     }
 
     /* Inline code visual-size calibration (0.875em) */
     html.xlr-active .xlr-focal-article code {
-      font-family: var(--xlr-font-mono) !important;
+      font-family: var(--xlr-font-mono), monospace !important;
       font-size: 0.875em !important;
       padding: 0.14em 0.38em;
       border-radius: 5px;
       background: var(--xlr-surface);
     }
 
-    html.xlr-active .xlr-focal-article pre,
-    html.xlr-active .xlr-focal-article pre code {
-      font-family: var(--xlr-font-mono) !important;
+    html.xlr-active .xlr-focal-article pre {
+      position: relative !important;
+      font-family: var(--xlr-font-mono), monospace !important;
       font-size: 0.86em !important;
       line-height: 1.6 !important;
       background: var(--xlr-surface) !important;
@@ -579,6 +701,32 @@
       border: 1px solid var(--xlr-border) !important;
       padding: 16px 20px !important;
       overflow-x: auto !important;
+    }
+
+    html.xlr-active .xlr-focal-article pre code {
+      background: transparent !important;
+      padding: 0 !important;
+      font-size: 1em !important;
+    }
+
+    .xlr-code-copy {
+      position: absolute;
+      top: 8px;
+      right: 10px;
+      padding: 3px 9px;
+      border-radius: 6px;
+      border: 1px solid var(--xlr-border);
+      background: var(--xlr-bg);
+      color: var(--xlr-muted);
+      font-family: var(--xlr-font-latin), var(--xlr-font-cjk), sans-serif;
+      font-size: 11.5px;
+      cursor: pointer;
+      opacity: 0.72;
+      transition: opacity 0.15s ease, color 0.15s ease;
+    }
+    .xlr-code-copy:hover {
+      opacity: 1;
+      color: var(--xlr-fg);
     }
 
     /* Blockquote & Quote Tweet Softening (A3) */
@@ -619,12 +767,14 @@
 
     /* Paragraph Focus Mode (A4) */
     html.xlr-active.xlr-focus-mode .xlr-focal-article .x-article-body p,
+    html.xlr-active.xlr-focus-mode .xlr-focal-article .x-article-body li,
     html.xlr-active.xlr-focus-mode .xlr-focal-article .xlr-prose-para,
     html.xlr-active.xlr-focus-mode [data-testid="twitterArticleRichTextView"] div[data-block="true"] {
-      opacity: 0.38 !important;
-      transition: opacity 0.18s ease !important;
+      opacity: 0.36 !important;
+      transition: opacity 0.16s ease !important;
     }
     html.xlr-active.xlr-focus-mode .xlr-focal-article .x-article-body p:hover,
+    html.xlr-active.xlr-focus-mode .xlr-focal-article .x-article-body li:hover,
     html.xlr-active.xlr-focus-mode .xlr-focal-article .xlr-prose-para:hover,
     html.xlr-active.xlr-focus-mode [data-testid="twitterArticleRichTextView"] div[data-block="true"]:hover {
       opacity: 1 !important;
@@ -670,7 +820,7 @@
     }
     #xlr-left-search form:focus-within {
       border-color: var(--xlr-accent);
-      box-shadow: 0 0 0 2px rgba(29, 155, 240, 0.16);
+      box-shadow: 0 0 0 2px color-mix(in srgb, var(--xlr-accent) 18%, transparent);
     }
     #xlr-left-search svg {
       width: 15px;
@@ -698,7 +848,7 @@
       left: 0;
       height: 2.5px;
       width: 0%;
-      background: linear-gradient(90deg, var(--xlr-accent), #60A5FA);
+      background: linear-gradient(90deg, var(--xlr-accent), color-mix(in srgb, var(--xlr-accent) 60%, #FFFFFF));
       z-index: 99990;
       pointer-events: none;
       transition: width 0.08s linear;
@@ -771,6 +921,7 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
+      font-variant-numeric: tabular-nums;
     }
     #xlr-toc ul {
       list-style: none;
@@ -831,7 +982,7 @@
       background: var(--xlr-surface-hover);
     }
 
-    /* ==================== Floating Control Pill ==================== */
+    /* ==================== Floating Control Pill (Zero-Overlap) ==================== */
     #xlr-toolbar {
       position: fixed;
       right: 24px;
@@ -842,12 +993,16 @@
       gap: 4px;
       padding: 5px 6px;
       border-radius: 999px;
-      background: color-mix(in srgb, var(--xlr-bg) 90%, transparent);
+      background: color-mix(in srgb, var(--xlr-bg) 92%, transparent);
       backdrop-filter: blur(14px);
       -webkit-backdrop-filter: blur(14px);
       border: 1px solid var(--xlr-border);
       box-shadow: var(--xlr-shadow);
       font-family: var(--xlr-font-latin), var(--xlr-font-cjk), sans-serif;
+      transition: right 0.2s ease;
+    }
+    html.xlr-active:not(.xlr-hide-dock) #xlr-toolbar {
+      right: 88px;
     }
     #xlr-toolbar.xlr-visible {
       display: inline-flex;
@@ -881,7 +1036,7 @@
       padding: 0;
     }
 
-    /* ==================== Settings Drawer ==================== */
+    /* ==================== Tabbed Settings Drawer ==================== */
     #xlr-settings-backdrop {
       position: fixed;
       inset: 0;
@@ -898,7 +1053,7 @@
       top: 16px;
       right: 16px;
       bottom: 16px;
-      width: 348px;
+      width: 356px;
       max-width: calc(100vw - 32px);
       background: var(--xlr-bg);
       color: var(--xlr-fg);
@@ -918,8 +1073,7 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 16px 20px 12px 20px;
-      border-bottom: 1px solid var(--xlr-border);
+      padding: 15px 20px 10px 20px;
     }
     .xlr-drawer-head h3 {
       margin: 0;
@@ -949,18 +1103,53 @@
       background: var(--xlr-surface);
       color: var(--xlr-fg);
     }
+    .xlr-tabs {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 4px;
+      margin: 0 16px 12px 16px;
+      padding: 3px;
+      border-radius: 10px;
+      background: var(--xlr-surface);
+      border: 1px solid var(--xlr-border);
+    }
+    .xlr-tab-btn {
+      border: none;
+      background: transparent;
+      color: var(--xlr-muted);
+      font-size: 12.5px;
+      font-weight: 500;
+      padding: 6px 0;
+      border-radius: 7px;
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+    .xlr-tab-btn.xlr-tab-active {
+      background: var(--xlr-bg);
+      color: var(--xlr-fg);
+      font-weight: 600;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+    }
     .xlr-drawer-body {
       flex: 1 1 auto;
       overflow-y: auto;
-      padding: 16px 20px 24px 20px;
+      padding: 4px 20px 24px 20px;
       display: flex;
       flex-direction: column;
-      gap: 20px;
+      gap: 18px;
+    }
+    .xlr-tab-pane {
+      display: none;
+      flex-direction: column;
+      gap: 18px;
+    }
+    .xlr-tab-pane.xlr-pane-active {
+      display: flex;
     }
     .xlr-group {
       display: flex;
       flex-direction: column;
-      gap: 12px;
+      gap: 11px;
     }
     .xlr-group-title {
       font-size: 11px;
@@ -968,6 +1157,39 @@
       letter-spacing: 0.08em;
       text-transform: uppercase;
       color: var(--xlr-muted);
+    }
+    .xlr-theme-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 8px;
+    }
+    .xlr-theme-card {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 10px;
+      border-radius: 10px;
+      border: 1px solid var(--xlr-border);
+      background: var(--xlr-surface);
+      color: var(--xlr-fg);
+      font-size: 12.5px;
+      cursor: pointer;
+      text-align: left;
+      transition: border-color 0.15s ease, transform 0.1s ease;
+    }
+    .xlr-theme-card:hover {
+      background: var(--xlr-surface-hover);
+    }
+    .xlr-theme-card.xlr-theme-selected {
+      border-color: var(--xlr-accent);
+      box-shadow: 0 0 0 1.5px var(--xlr-accent);
+    }
+    .xlr-swatch {
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      border: 1px solid rgba(128, 128, 128, 0.35);
+      flex: 0 0 auto;
     }
     .xlr-row {
       display: flex;
@@ -1038,7 +1260,7 @@
       height: 14px;
       border-radius: 50%;
       background: #FFFFFF;
-      box-shadow: 0 1px 2px rgba(0,0,0,0.2);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
       transition: transform 0.16s ease;
     }
     .xlr-switch:checked {
@@ -1047,6 +1269,26 @@
     }
     .xlr-switch:checked::after {
       transform: translateX(16px);
+    }
+    .xlr-shortcut-list {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 6px 12px;
+      font-size: 12px;
+      color: var(--xlr-muted);
+      background: var(--xlr-surface);
+      padding: 10px 12px;
+      border-radius: 10px;
+    }
+    .xlr-shortcut-list kbd {
+      font-family: var(--xlr-font-mono), monospace;
+      font-size: 11px;
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: var(--xlr-bg);
+      border: 1px solid var(--xlr-border);
+      color: var(--xlr-fg);
+      justify-self: start;
     }
     .xlr-drawer-foot {
       padding: 12px 20px;
@@ -1168,6 +1410,7 @@
       'xlr-left-rail',
       'xlr-sticky-header',
       'xlr-timeline-wrap',
+      'xlr-floating-dock',
       'xlr-focal-article',
       'xlr-prose',
       'xlr-prose-para',
@@ -1178,6 +1421,35 @@
     for (const cls of classes) {
       document.querySelectorAll(`.${cls}`).forEach((el) => el.classList.remove(cls));
     }
+  }
+
+  function enhanceCodeBlocks(focal) {
+    if (!focal) return;
+    focal.querySelectorAll('pre').forEach((pre) => {
+      if (pre.querySelector('.xlr-code-copy')) return;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'xlr-code-copy';
+      btn.textContent = '复制';
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const codeEl = pre.querySelector('code') || pre;
+        const clone = codeEl.cloneNode(true);
+        clone.querySelectorAll('.xlr-code-copy').forEach((b) => b.remove());
+        const txt = (clone.textContent || '').trim();
+        try {
+          if (typeof GM_setClipboard === 'function') GM_setClipboard(txt, 'text');
+          else navigator.clipboard?.writeText(txt);
+          btn.textContent = '已复制';
+          setTimeout(() => {
+            btn.textContent = '复制';
+          }, 1500);
+        } catch (_) {
+          showToast('复制代码失败');
+        }
+      });
+      pre.appendChild(btn);
+    });
   }
 
   function applyLayoutMarkers() {
@@ -1193,21 +1465,20 @@
     addClassOnce(layout.leftRail, 'xlr-left-rail');
     addClassOnce(layout.stickyHeader, 'xlr-sticky-header');
     addClassOnce(layout.timelineWrap, 'xlr-timeline-wrap');
+    addClassOnce(layout.floatingDock, 'xlr-floating-dock');
 
     const focal = findFocalArticle(layout);
     if (focal) {
-      // Remove stale focal marker if navigated
       document.querySelectorAll('.xlr-focal-article').forEach((el) => {
         if (el !== focal) el.classList.remove('xlr-focal-article');
       });
       addClassOnce(focal, 'xlr-focal-article');
 
-      // Mark nested quote tweets
-      focal.querySelectorAll('article, [data-testid="quoteTweet"]').forEach((qt) => {
-        if (qt !== focal) addClassOnce(qt, 'xlr-quote-card');
+      const quoteScope = focal.closest('li') || focal;
+      quoteScope.querySelectorAll('article, [data-testid="quoteTweet"]').forEach((qt) => {
+        if (qt !== focal && !qt.closest('div[role="article"]')) addClassOnce(qt, 'xlr-quote-card');
       });
 
-      // Mark prose nodes (fast: textContent only, never innerText; skip headings & quotes)
       const proseNodes = focal.querySelectorAll(
         '[data-testid="tweetText"], [data-testid="twitterArticleRichTextView"], [data-testid="longformRichTextComponent"], .whitespace-pre-wrap, [lang]'
       );
@@ -1223,9 +1494,10 @@
           }
         }
       }
+
+      enhanceCodeBlocks(focal);
     }
 
-    // Mark reply items
     if (layout.mode === 'new') {
       const reps = layout.main.querySelectorAll('div[role="article"]');
       for (const rep of reps) {
@@ -1241,29 +1513,50 @@
   function applySettingsToDom() {
     const root = document.documentElement;
     const preset = FONT_PRESETS[settings.fontPreset] || FONT_PRESETS.sans;
-    const latin = settings.customLatinFont.trim() || preset.latin;
-    const cjk = settings.customCjkFont.trim() || preset.cjk;
-    const mono = settings.customMonoFont.trim() || preset.mono;
+    const latin = stripTrailingGeneric(settings.customLatinFont.trim()) || preset.latin;
+    const cjk = stripTrailingGeneric(settings.customCjkFont.trim()) || preset.cjk;
+    const mono = stripTrailingGeneric(settings.customMonoFont.trim()) || preset.mono;
 
     root.style.setProperty('--xlr-font-latin', latin);
     root.style.setProperty('--xlr-font-cjk', cjk);
     root.style.setProperty('--xlr-font-mono', mono);
+    root.style.setProperty('--xlr-font-generic', preset.generic || 'sans-serif');
+
     root.style.setProperty('--xlr-font-size', `${settings.fontSize}px`);
     root.style.setProperty('--xlr-font-weight', String(settings.fontWeight));
     root.style.setProperty('--xlr-line-height', String(settings.lineHeight));
-    root.style.setProperty('--xlr-measure', `${settings.measure}ic`);
     root.style.setProperty('--xlr-measure-n', String(settings.measure));
     root.style.setProperty('--xlr-para-gap', `${settings.paraGap}em`);
+    root.style.setProperty('--xlr-letter-spacing', `${settings.letterSpacing}em`);
 
-    state.themeMode = detectThemeMode();
-    root.classList.toggle('xlr-theme-light', state.themeMode === 'light');
-    root.classList.toggle('xlr-theme-dim', state.themeMode === 'dim');
-    root.classList.toggle('xlr-theme-dark', state.themeMode === 'dark');
+    state.nativeThemeMode = detectNativeThemeMode();
+
+    // Resolve palette class
+    const palettes = ['xlr-palette-dim', 'xlr-palette-dark', 'xlr-palette-sepia', 'xlr-palette-mint', 'xlr-palette-midnight'];
+    root.classList.remove(...palettes);
+
+    const isThemed = settings.themePreset !== 'native';
+    if (settings.themePreset === 'auto-paper') {
+      if (state.nativeThemeMode === 'dim') root.classList.add('xlr-palette-dim');
+      else if (state.nativeThemeMode === 'dark') root.classList.add('xlr-palette-dark');
+    } else if (settings.themePreset === 'warm-sepia') {
+      root.classList.add('xlr-palette-sepia');
+    } else if (settings.themePreset === 'mint-eye') {
+      root.classList.add('xlr-palette-mint');
+    } else if (settings.themePreset === 'midnight') {
+      root.classList.add('xlr-palette-midnight');
+    } else if (settings.themePreset === 'native') {
+      // Keep UI controls matching native X theme
+      if (state.nativeThemeMode === 'dim') root.classList.add('xlr-palette-dim');
+      else if (state.nativeThemeMode === 'dark') root.classList.add('xlr-palette-dark');
+    }
 
     root.classList.toggle('xlr-active', state.active);
-    root.classList.toggle('xlr-paper', settings.paperTheme);
+    root.classList.toggle('xlr-themed', isThemed);
+    root.classList.toggle('xlr-indent', settings.firstLineIndent);
     root.classList.toggle('xlr-wide-media', settings.wideMedia);
     root.classList.toggle('xlr-focus-mode', settings.focusMode);
+    root.classList.toggle('xlr-hide-dock', settings.hideFloatingWidgets);
     root.classList.toggle('xlr-show-progress', settings.showProgressBar);
     root.classList.toggle('xlr-lightbox-on', settings.enableLightbox);
     root.classList.toggle(
@@ -1369,6 +1662,7 @@
     bar.innerHTML = `
       <button type="button" data-act="toggle" title="切换阅读模式 (Alt+R)">阅读模式</button>
       <button type="button" data-act="copy-md" title="复制净版 Markdown">复制 MD</button>
+      <button type="button" data-act="top" class="xlr-icon-btn" title="回到顶部" style="display:none;">↑</button>
       <button type="button" data-act="toc" class="xlr-icon-btn" title="显示/隐藏目录 (T)">☰</button>
       <button type="button" data-act="settings" class="xlr-icon-btn" title="排版设置 (Alt+,)">⚙</button>
     `;
@@ -1379,6 +1673,7 @@
       const act = btn.dataset.act;
       if (act === 'toggle') toggleReadingMode();
       else if (act === 'copy-md') exportCurrentMarkdown();
+      else if (act === 'top') window.scrollTo({ top: 0, behavior: 'smooth' });
       else if (act === 'toc') toggleTocVisibility();
       else if (act === 'settings') toggleSettingsDrawer();
     });
@@ -1399,6 +1694,10 @@
     const tocBtn = bar.querySelector('button[data-act="toc"]');
     if (tocBtn) {
       tocBtn.style.display = state.active && state.tocItems.length >= 2 ? 'inline-flex' : 'none';
+    }
+    const topBtn = bar.querySelector('button[data-act="top"]');
+    if (topBtn) {
+      topBtn.style.display = state.active && window.scrollY > 600 ? 'inline-flex' : 'none';
     }
   }
 
@@ -1533,7 +1832,7 @@
       ul.appendChild(li);
     });
 
-    tocEl.innerHTML = `<div class="xlr-toc-title"><span>目录</span><span>${headings.length}</span></div>`;
+    tocEl.innerHTML = `<div class="xlr-toc-title"><span>目录 (${headings.length})</span><span id="xlr-toc-pct">${state.progressPct}%</span></div>`;
     tocEl.appendChild(ul);
     applySettingsToDom();
     updateActiveTocItem();
@@ -1554,6 +1853,22 @@
     document.querySelectorAll('#xlr-toc a[data-target-id]').forEach((a) => {
       a.classList.toggle('xlr-toc-active', a.dataset.targetId === activeId);
     });
+    const pctEl = document.getElementById('xlr-toc-pct');
+    if (pctEl) pctEl.textContent = `${state.progressPct}%`;
+  }
+
+  function jumpHeading(direction) {
+    if (state.tocItems.length >= 2) {
+      const offset = 110;
+      let idx = 0;
+      for (let i = 0; i < state.tocItems.length; i++) {
+        if (state.tocItems[i].el.getBoundingClientRect().top <= offset) idx = i;
+      }
+      const nextIdx = Math.min(state.tocItems.length - 1, Math.max(0, idx + direction));
+      state.tocItems[nextIdx].el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } else {
+      window.scrollBy({ top: direction * Math.round(window.innerHeight * 0.55), behavior: 'smooth' });
+    }
   }
 
   // ============================================================================
@@ -1617,10 +1932,16 @@
     const scrollY = window.scrollY;
     const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
     const ratio = Math.min(1, Math.max(0, scrollY / maxScroll));
+    state.progressPct = Math.round(ratio * 100);
 
     const bar = document.getElementById('xlr-progress-bar');
     if (bar && settings.showProgressBar) {
       bar.style.width = `${(ratio * 100).toFixed(2)}%`;
+    }
+
+    const topBtn = document.querySelector('#xlr-toolbar button[data-act="top"]');
+    if (topBtn) {
+      topBtn.style.display = scrollY > 600 ? 'inline-flex' : 'none';
     }
 
     if (settings.autoHideHeader) {
@@ -1668,7 +1989,7 @@
   }
 
   // ============================================================================
-  // One-Click Clean Markdown Export (C3)
+  // Smart Clean Markdown Export (C3 — Zero UI Chrome)
   // ============================================================================
 
   function nodeToMarkdown(node) {
@@ -1678,7 +1999,7 @@
 
     const tag = node.tagName.toLowerCase();
     if (['script', 'style', 'svg', 'button', 'nav'].includes(tag)) return '';
-    if (node.classList?.contains('sr-only')) return '';
+    if (node.classList?.contains('sr-only') || node.classList?.contains('xlr-code-copy')) return '';
 
     if (tag === 'img') {
       const src = node.getAttribute('src') || '';
@@ -1693,6 +2014,10 @@
 
     if (tag === 'a') {
       const href = node.getAttribute('href') || '';
+      // Skip internal media zoom wrapper links around images
+      if (node.querySelector('img') && !childrenMd.replace(/!\[[^\]]*\]\([^)]+\)/g, '').trim()) {
+        return childrenMd;
+      }
       const fullHref = href.startsWith('/') ? `${location.origin}${href}` : href;
       const text = childrenMd.trim();
       if (!fullHref || !text) return text;
@@ -1703,7 +2028,11 @@
     if (tag === 'code' && node.parentElement?.tagName.toLowerCase() !== 'pre') {
       return `\`${childrenMd.trim()}\``;
     }
-    if (tag === 'pre') return `\n\n\`\`\`\n${(node.textContent || '').trim()}\n\`\`\`\n\n`;
+    if (tag === 'pre') {
+      const clone = node.cloneNode(true);
+      clone.querySelectorAll('.xlr-code-copy').forEach((b) => b.remove());
+      return `\n\n\`\`\`\n${(clone.textContent || '').trim()}\n\`\`\`\n\n`;
+    }
     if (tag === 'h1') return `\n\n# ${childrenMd.trim()}\n\n`;
     if (tag === 'h2') return `\n\n## ${childrenMd.trim()}\n\n`;
     if (tag === 'h3') return `\n\n### ${childrenMd.trim()}\n\n`;
@@ -1723,6 +2052,17 @@
     return childrenMd;
   }
 
+  function extractHandle(container) {
+    if (!container) return '';
+    for (const el of container.querySelectorAll('span, a')) {
+      if (el.children.length === 0) {
+        const t = (el.textContent || '').trim();
+        if (/^@[A-Za-z0-9_]{1,15}$/.test(t)) return t;
+      }
+    }
+    return (container.textContent || '').match(/@[A-Za-z0-9_]{1,15}/)?.[0] || '';
+  }
+
   function exportCurrentMarkdown() {
     const focal = findFocalArticle();
     if (!focal) {
@@ -1730,7 +2070,66 @@
       return;
     }
 
-    const md = nodeToMarkdown(focal)
+    const parts = [];
+    const articleBody =
+      focal.querySelector('.x-article-body') ||
+      focal.querySelector('[data-testid="twitterArticleRichTextView"]') ||
+      focal.querySelector('[data-testid="longformRichTextComponent"]');
+
+    if (articleBody) {
+      const titleEl = focal.querySelector('h1, [data-testid="twitter-article-title"]');
+      if (titleEl && titleEl.textContent.trim()) {
+        parts.push(`# ${titleEl.textContent.trim()}`);
+      }
+      // Optional cover image above h1
+      const coverImg = focal.querySelector('a.x-image-shimmer img, [data-testid="twitterArticleReadView"] > div img');
+      if (coverImg && coverImg.src && !articleBody.contains(coverImg)) {
+        parts.push(`![${coverImg.alt || '封面'}](${coverImg.src})`);
+      }
+      parts.push(nodeToMarkdown(articleBody));
+    } else {
+      // Long post: extract ONLY the prose block + attached images + quote card
+      const proseBlock =
+        focal.querySelector('[data-testid="tweetText"]') ||
+        Array.from(focal.querySelectorAll('.whitespace-pre-wrap')).find((el) => !el.closest('.xlr-quote-card'));
+      if (proseBlock) {
+        parts.push(nodeToMarkdown(proseBlock));
+      }
+
+      const mediaImgs = Array.from(focal.querySelectorAll('img')).filter((img) => {
+        if (img.closest('.xlr-quote-card')) return false;
+        const src = img.src || '';
+        return src && !src.includes('profile_images') && !src.includes('emoji');
+      });
+      mediaImgs.forEach((img) => parts.push(`![](${img.src})`));
+
+      const quoteScope = focal.closest('li') || focal;
+      const quoteCard =
+        focal.querySelector('.xlr-quote-card') ||
+        Array.from(quoteScope.querySelectorAll('article, [data-testid="quoteTweet"]')).find(
+          (qt) => qt !== focal && !qt.closest('div[role="article"]')
+        );
+      if (quoteCard) {
+        const qtHandle = extractHandle(quoteCard);
+        const qtBody =
+          quoteCard.querySelector('[data-testid="tweetText"], .whitespace-pre-wrap') || quoteCard;
+        const rawQt = (qtBody === quoteCard ? (quoteCard.textContent || '') : nodeToMarkdown(qtBody))
+          .replace(/^>\s?/gm, '')
+          .trim();
+        const qtLines = rawQt
+          .split('\n')
+          .map((l) => l.trim())
+          .filter(Boolean)
+          .map((l) => `> ${l}`)
+          .join('\n');
+        if (qtLines) {
+          parts.push(qtHandle ? `> [!引用 ${qtHandle}]\n${qtLines}` : qtLines);
+        }
+      }
+    }
+
+    const md = parts
+      .join('\n\n')
       .replace(/\n{3,}/g, '\n\n')
       .trim();
 
@@ -1740,12 +2139,9 @@
     }
 
     try {
-      if (typeof GM_setClipboard === 'function') {
-        GM_setClipboard(md, 'text');
-      } else if (navigator.clipboard) {
-        navigator.clipboard.writeText(md);
-      }
-      showToast(`已复制净版 Markdown（${md.length} 字符）`);
+      if (typeof GM_setClipboard === 'function') GM_setClipboard(md, 'text');
+      else navigator.clipboard?.writeText(md);
+      showToast(`已复制净版 Markdown（${md.length.toLocaleString()} 字符）`);
     } catch (_) {
       showToast('复制失败，请检查剪贴板权限');
     }
@@ -1860,7 +2256,7 @@
   );
 
   // ============================================================================
-  // Settings Drawer UI
+  // Tabbed Settings Drawer UI
   // ============================================================================
 
   function ensureSettingsDrawer() {
@@ -1877,100 +2273,160 @@
         <h3>X Longform Reader <span>${VERSION}</span></h3>
         <button type="button" class="xlr-drawer-close" aria-label="关闭">✕</button>
       </div>
+      <div class="xlr-tabs" role="tablist">
+        <button type="button" class="xlr-tab-btn xlr-tab-active" data-tab="type">排版</button>
+        <button type="button" class="xlr-tab-btn" data-tab="theme">外观</button>
+        <button type="button" class="xlr-tab-btn" data-tab="extra">增强</button>
+      </div>
       <div class="xlr-drawer-body">
-        <div class="xlr-group">
-          <div class="xlr-group-title">触发与布局</div>
-          <div class="xlr-row">
-            <label for="xlr-opt-autoEnable">进入长文页自动开启</label>
-            <input id="xlr-opt-autoEnable" class="xlr-switch" type="checkbox" data-key="autoEnable" />
+        <!-- Tab 1: Typography -->
+        <div class="xlr-tab-pane xlr-pane-active" data-pane="type">
+          <div class="xlr-group">
+            <div class="xlr-group-title">版心与节奏（Cuvii 原则）</div>
+            <div class="xlr-slider-row">
+              <div class="xlr-slider-top"><span>字号</span><span class="xlr-slider-val" data-val="fontSize"></span></div>
+              <input type="range" min="14" max="24" step="1" data-key="fontSize" />
+            </div>
+            <div class="xlr-slider-row">
+              <div class="xlr-slider-top"><span>正文行宽（ic 汉字数）</span><span class="xlr-slider-val" data-val="measure"></span></div>
+              <input type="range" min="30" max="56" step="1" data-key="measure" />
+            </div>
+            <div class="xlr-slider-row">
+              <div class="xlr-slider-top"><span>相对行高</span><span class="xlr-slider-val" data-val="lineHeight"></span></div>
+              <input type="range" min="1.4" max="2.2" step="0.04" data-key="lineHeight" />
+            </div>
+            <div class="xlr-slider-row">
+              <div class="xlr-slider-top"><span>正文字重</span><span class="xlr-slider-val" data-val="fontWeight"></span></div>
+              <input type="range" min="350" max="600" step="10" data-key="fontWeight" />
+            </div>
+            <div class="xlr-slider-row">
+              <div class="xlr-slider-top"><span>段落间距</span><span class="xlr-slider-val" data-val="paraGap"></span></div>
+              <input type="range" min="0.6" max="2.0" step="0.05" data-key="paraGap" />
+            </div>
+            <div class="xlr-slider-row">
+              <div class="xlr-slider-top"><span>字距微调</span><span class="xlr-slider-val" data-val="letterSpacing"></span></div>
+              <input type="range" min="-0.02" max="0.08" step="0.005" data-key="letterSpacing" />
+            </div>
+            <div class="xlr-row">
+              <label for="xlr-opt-firstLineIndent">中文段落首行缩进（2em）</label>
+              <input id="xlr-opt-firstLineIndent" class="xlr-switch" type="checkbox" data-key="firstLineIndent" />
+            </div>
           </div>
-          <div class="xlr-row">
-            <label for="xlr-opt-optimizeLongPosts">同时优化普通长推文</label>
-            <input id="xlr-opt-optimizeLongPosts" class="xlr-switch" type="checkbox" data-key="optimizeLongPosts" />
-          </div>
-          <div class="xlr-row">
-            <label for="xlr-opt-paperTheme">低疲劳纸感柔化配色</label>
-            <input id="xlr-opt-paperTheme" class="xlr-switch" type="checkbox" data-key="paperTheme" />
-          </div>
-          <div class="xlr-row">
-            <label for="xlr-opt-wideMedia">宽图与代码块适度破栏</label>
-            <input id="xlr-opt-wideMedia" class="xlr-switch" type="checkbox" data-key="wideMedia" />
+
+          <div class="xlr-group">
+            <div class="xlr-group-title">字体栈</div>
+            <select class="xlr-select" data-key="fontPreset">
+              <option value="sans">无衬线 · 现代清透（Inter + 苹方/思源黑）</option>
+              <option value="serif">衬线体 · 纸书质感（Newsreader + 思源宋）</option>
+              <option value="wenkai">文楷体 · 温和散文（霞鹜文楷）</option>
+              <option value="system">系统默认字体</option>
+            </select>
+            <input class="xlr-input" type="text" data-key="customLatinFont" placeholder="自定义西文字体（留空用预设）" />
+            <input class="xlr-input" type="text" data-key="customCjkFont" placeholder="自定义中文字体（留空用预设）" />
+            <input class="xlr-input" type="text" data-key="customMonoFont" placeholder="自定义等宽字体（留空用预设）" />
           </div>
         </div>
 
-        <div class="xlr-group">
-          <div class="xlr-group-title">排版参数（Cuvii 原则）</div>
-          <div class="xlr-slider-row">
-            <div class="xlr-slider-top"><span>字号</span><span class="xlr-slider-val" data-val="fontSize"></span></div>
-            <input type="range" min="14" max="24" step="1" data-key="fontSize" />
+        <!-- Tab 2: Theme & Layout -->
+        <div class="xlr-tab-pane" data-pane="theme">
+          <div class="xlr-group">
+            <div class="xlr-group-title">阅读配色方案</div>
+            <div class="xlr-theme-grid">
+              <button type="button" class="xlr-theme-card" data-theme="auto-paper">
+                <span class="xlr-swatch" style="background:#FAF9F5;"></span><span>自动纸感</span>
+              </button>
+              <button type="button" class="xlr-theme-card" data-theme="warm-sepia">
+                <span class="xlr-swatch" style="background:#F4ECD8;"></span><span>暖羊皮纸</span>
+              </button>
+              <button type="button" class="xlr-theme-card" data-theme="mint-eye">
+                <span class="xlr-swatch" style="background:#EEF4EE;"></span><span>豆沙护眼</span>
+              </button>
+              <button type="button" class="xlr-theme-card" data-theme="midnight">
+                <span class="xlr-swatch" style="background:#121821;"></span><span>深夜墨蓝</span>
+              </button>
+              <button type="button" class="xlr-theme-card" data-theme="native">
+                <span class="xlr-swatch" style="background:linear-gradient(135deg,#FFF 50%,#000 50%);"></span><span>X 原生色</span>
+              </button>
+            </div>
           </div>
-          <div class="xlr-slider-row">
-            <div class="xlr-slider-top"><span>正文行宽（ic 汉字数）</span><span class="xlr-slider-val" data-val="measure"></span></div>
-            <input type="range" min="30" max="56" step="1" data-key="measure" />
-          </div>
-          <div class="xlr-slider-row">
-            <div class="xlr-slider-top"><span>相对行高</span><span class="xlr-slider-val" data-val="lineHeight"></span></div>
-            <input type="range" min="1.4" max="2.2" step="0.04" data-key="lineHeight" />
-          </div>
-          <div class="xlr-slider-row">
-            <div class="xlr-slider-top"><span>正文字重</span><span class="xlr-slider-val" data-val="fontWeight"></span></div>
-            <input type="range" min="350" max="600" step="10" data-key="fontWeight" />
-          </div>
-          <div class="xlr-slider-row">
-            <div class="xlr-slider-top"><span>段落间距</span><span class="xlr-slider-val" data-val="paraGap"></span></div>
-            <input type="range" min="0.6" max="2.0" step="0.05" data-key="paraGap" />
+
+          <div class="xlr-group">
+            <div class="xlr-group-title">视觉与版面</div>
+            <div class="xlr-row">
+              <label for="xlr-opt-wideMedia">宽图与代码块适度破栏</label>
+              <input id="xlr-opt-wideMedia" class="xlr-switch" type="checkbox" data-key="wideMedia" />
+            </div>
+            <div class="xlr-row">
+              <label for="xlr-opt-focusMode">段落聚焦模式（悬停高亮）</label>
+              <input id="xlr-opt-focusMode" class="xlr-switch" type="checkbox" data-key="focusMode" />
+            </div>
+            <div class="xlr-row">
+              <label for="xlr-opt-autoHideHeader">向下滚动自动隐藏顶栏</label>
+              <input id="xlr-opt-autoHideHeader" class="xlr-switch" type="checkbox" data-key="autoHideHeader" />
+            </div>
+            <div class="xlr-row">
+              <label for="xlr-opt-hideFloatingWidgets">阅读时隐藏右下角 Grok 浮窗</label>
+              <input id="xlr-opt-hideFloatingWidgets" class="xlr-switch" type="checkbox" data-key="hideFloatingWidgets" />
+            </div>
           </div>
         </div>
 
-        <div class="xlr-group">
-          <div class="xlr-group-title">字体栈</div>
-          <select class="xlr-select" data-key="fontPreset">
-            <option value="sans">无衬线 · 现代清透（Inter + 苹方/思源黑）</option>
-            <option value="serif">衬线体 · 纸书质感（Newsreader + 思源宋）</option>
-            <option value="system">系统默认字体</option>
-          </select>
-          <input class="xlr-input" type="text" data-key="customLatinFont" placeholder="自定义西文字体（留空使用预设）" />
-          <input class="xlr-input" type="text" data-key="customCjkFont" placeholder="自定义中文字体（留空使用预设）" />
-          <input class="xlr-input" type="text" data-key="customMonoFont" placeholder="自定义等宽字体（留空使用预设）" />
-        </div>
+        <!-- Tab 3: Enhancements & Shortcuts -->
+        <div class="xlr-tab-pane" data-pane="extra">
+          <div class="xlr-group">
+            <div class="xlr-group-title">触发与范围</div>
+            <div class="xlr-row">
+              <label for="xlr-opt-autoEnable">进入长文页自动开启</label>
+              <input id="xlr-opt-autoEnable" class="xlr-switch" type="checkbox" data-key="autoEnable" />
+            </div>
+            <div class="xlr-row">
+              <label for="xlr-opt-optimizeLongPosts">同时优化普通长推文</label>
+              <input id="xlr-opt-optimizeLongPosts" class="xlr-switch" type="checkbox" data-key="optimizeLongPosts" />
+            </div>
+          </div>
 
-        <div class="xlr-group">
-          <div class="xlr-group-title">沉浸与辅助扩展</div>
-          <div class="xlr-row">
-            <label for="xlr-opt-showToc">右侧悬浮自动目录（TOC）</label>
-            <input id="xlr-opt-showToc" class="xlr-switch" type="checkbox" data-key="showToc" />
+          <div class="xlr-group">
+            <div class="xlr-group-title">效率与沉浸组件</div>
+            <div class="xlr-row">
+              <label for="xlr-opt-showToc">右侧悬浮自动目录（TOC）</label>
+              <input id="xlr-opt-showToc" class="xlr-switch" type="checkbox" data-key="showToc" />
+            </div>
+            <div class="xlr-row">
+              <label for="xlr-opt-showProgressBar">顶部极细阅读进度条</label>
+              <input id="xlr-opt-showProgressBar" class="xlr-switch" type="checkbox" data-key="showProgressBar" />
+            </div>
+            <div class="xlr-row">
+              <label for="xlr-opt-showReadingMeta">显示字数与预计阅读时长</label>
+              <input id="xlr-opt-showReadingMeta" class="xlr-switch" type="checkbox" data-key="showReadingMeta" />
+            </div>
+            <div class="xlr-row">
+              <label for="xlr-opt-collapseComments">默认折叠文末评论区</label>
+              <input id="xlr-opt-collapseComments" class="xlr-switch" type="checkbox" data-key="collapseComments" />
+            </div>
+            <div class="xlr-row">
+              <label for="xlr-opt-rememberProgress">断点续读进度记忆</label>
+              <input id="xlr-opt-rememberProgress" class="xlr-switch" type="checkbox" data-key="rememberProgress" />
+            </div>
+            <div class="xlr-row">
+              <label for="xlr-opt-enableLightbox">顺滑灯箱看图（缩放/拖拽）</label>
+              <input id="xlr-opt-enableLightbox" class="xlr-switch" type="checkbox" data-key="enableLightbox" />
+            </div>
+            <div class="xlr-row">
+              <label for="xlr-opt-enableShortcuts">启用键盘快捷键</label>
+              <input id="xlr-opt-enableShortcuts" class="xlr-switch" type="checkbox" data-key="enableShortcuts" />
+            </div>
           </div>
-          <div class="xlr-row">
-            <label for="xlr-opt-showProgressBar">顶部极细阅读进度条</label>
-            <input id="xlr-opt-showProgressBar" class="xlr-switch" type="checkbox" data-key="showProgressBar" />
-          </div>
-          <div class="xlr-row">
-            <label for="xlr-opt-showReadingMeta">显示字数与预计阅读时长</label>
-            <input id="xlr-opt-showReadingMeta" class="xlr-switch" type="checkbox" data-key="showReadingMeta" />
-          </div>
-          <div class="xlr-row">
-            <label for="xlr-opt-autoHideHeader">向下滚动自动隐藏顶栏</label>
-            <input id="xlr-opt-autoHideHeader" class="xlr-switch" type="checkbox" data-key="autoHideHeader" />
-          </div>
-          <div class="xlr-row">
-            <label for="xlr-opt-focusMode">段落聚焦模式（悬停高亮）</label>
-            <input id="xlr-opt-focusMode" class="xlr-switch" type="checkbox" data-key="focusMode" />
-          </div>
-          <div class="xlr-row">
-            <label for="xlr-opt-collapseComments">默认折叠文末评论区</label>
-            <input id="xlr-opt-collapseComments" class="xlr-switch" type="checkbox" data-key="collapseComments" />
-          </div>
-          <div class="xlr-row">
-            <label for="xlr-opt-rememberProgress">断点续读进度记忆</label>
-            <input id="xlr-opt-rememberProgress" class="xlr-switch" type="checkbox" data-key="rememberProgress" />
-          </div>
-          <div class="xlr-row">
-            <label for="xlr-opt-enableLightbox">顺滑灯箱看图（缩放/拖拽）</label>
-            <input id="xlr-opt-enableLightbox" class="xlr-switch" type="checkbox" data-key="enableLightbox" />
-          </div>
-          <div class="xlr-row">
-            <label for="xlr-opt-enableShortcuts">键盘快捷键（Alt+R / [ / ] / T）</label>
-            <input id="xlr-opt-enableShortcuts" class="xlr-switch" type="checkbox" data-key="enableShortcuts" />
+
+          <div class="xlr-group">
+            <div class="xlr-group-title">快捷键速查</div>
+            <div class="xlr-shortcut-list">
+              <kbd>Alt + R</kbd><span>开关沉浸阅读模式</span>
+              <kbd>Alt + ,</kbd><span>打开 / 关闭设置面板</span>
+              <kbd>[</kbd> / <kbd>]</kbd><span>减小 / 增大正文字号</span>
+              <kbd>J</kbd> / <kbd>K</kbd><span>跳转下一章 / 上一章</span>
+              <kbd>T</kbd><span>显示 / 隐藏右侧目录</span>
+              <kbd>Esc</kbd><span>关闭设置或图片灯箱</span>
+            </div>
           </div>
         </div>
       </div>
@@ -1981,6 +2437,24 @@
     `;
 
     drawer.querySelector('.xlr-drawer-close').addEventListener('click', () => toggleSettingsDrawer(false));
+
+    drawer.querySelectorAll('.xlr-tab-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tab = btn.dataset.tab;
+        state.settingsTab = tab;
+        drawer.querySelectorAll('.xlr-tab-btn').forEach((b) => b.classList.toggle('xlr-tab-active', b.dataset.tab === tab));
+        drawer.querySelectorAll('.xlr-tab-pane').forEach((p) => p.classList.toggle('xlr-pane-active', p.dataset.pane === tab));
+      });
+    });
+
+    drawer.querySelectorAll('.xlr-theme-card').forEach((card) => {
+      card.addEventListener('click', () => {
+        settings.themePreset = card.dataset.theme;
+        saveSettings();
+        syncDrawerInputs();
+        applySettingsToDom();
+      });
+    });
 
     drawer.querySelector('.xlr-reset-btn').addEventListener('click', () => {
       settings = { ...DEFAULT_SETTINGS };
@@ -2021,6 +2495,7 @@
       lineHeight: `${settings.lineHeight.toFixed(2)}×`,
       fontWeight: `${settings.fontWeight}`,
       paraGap: `${settings.paraGap.toFixed(2)}em`,
+      letterSpacing: `${settings.letterSpacing >= 0 ? '+' : ''}${settings.letterSpacing.toFixed(3)}em`,
     };
     Object.entries(map).forEach(([k, v]) => {
       const el = drawer.querySelector(`[data-val="${k}"]`);
@@ -2035,6 +2510,9 @@
       const key = el.dataset.key;
       if (el.type === 'checkbox') el.checked = Boolean(settings[key]);
       else el.value = settings[key] ?? '';
+    });
+    drawer.querySelectorAll('.xlr-theme-card').forEach((card) => {
+      card.classList.toggle('xlr-theme-selected', card.dataset.theme === settings.themePreset);
     });
     syncDrawerLabels();
   }
@@ -2089,6 +2567,10 @@
         showToast(`字号：${settings.fontSize}px`, '', null, 1200);
       } else if (e.key === 't' || e.key === 'T') {
         toggleTocVisibility();
+      } else if (e.key === 'j' || e.key === 'J') {
+        jumpHeading(1);
+      } else if (e.key === 'k' || e.key === 'K') {
+        jumpHeading(-1);
       }
     }
   });
@@ -2102,6 +2584,7 @@
     try {
       document.getElementById('xlr-meta-bar')?.remove();
       document.getElementById('xlr-comments-bar')?.remove();
+      document.querySelectorAll('.xlr-code-copy').forEach((b) => b.remove());
       clearLayoutMarkers();
       const toc = document.getElementById('xlr-toc');
       if (toc) toc.innerHTML = '';
@@ -2156,6 +2639,7 @@
       state.commentsExpanded = false;
       state.progressRestoredFor = null;
       state.headerHidden = false;
+      state.progressPct = 0;
       document.documentElement.classList.remove('xlr-header-hidden');
     }
 
