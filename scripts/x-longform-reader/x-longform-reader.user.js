@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X Longform Reader
 // @namespace    https://github.com/itsfengfeng/tampermonkey-scripts
-// @version      26.1228.5
+// @version      26.1228.6
 // @description  专为 X (Twitter) 桌面端长文与长推文打造的现代排版与沉浸阅读增强脚本（遵循 Cuvii Web 字体排版原则）
 // @author       itsfengfeng
 // @match        https://x.com/*
@@ -22,7 +22,7 @@
 (() => {
   'use strict';
 
-  const VERSION = 'v26.1228.5';
+  const VERSION = 'v26.1228.6';
 
   const STORAGE_KEYS = {
     SETTINGS: 'xlr_settings_v2',
@@ -471,14 +471,12 @@
        X 新版 Tailwind 语义类（text-primary/bg-modal/border-normal 等）最终都读
        --x-* 变量。把这组变量整体映射到阅读主题变量上，深色主题下顶栏标题、
        作者名、时间戳、发帖按钮、引用卡、评论区就不会再出现黑字压暗底的穿透。 */
-    html.xlr-active.xlr-themed.xlr-palette-dim,
-    html.xlr-active.xlr-themed.xlr-palette-dark,
-    html.xlr-active.xlr-themed.xlr-palette-sepia,
-    html.xlr-active.xlr-themed.xlr-palette-mint,
-    html.xlr-active.xlr-themed.xlr-palette-midnight {
+    html.xlr-active.xlr-themed {
       /* X 的 --x-* 变量定义带 !important，普通声明压不过去，必须同样加 !important。
          作用域限定激活+已主题化：阅读模式关闭时 --xlr-* 仍可供工具栏使用，
-         但 --x-* 必须原样归还 X，否则主页等页面会被主题变量染色污染。 */
+         但 --x-* 必须原样归还 X，否则主页等页面会被主题变量染色污染。
+         不再按 palette 类枚举：auto-paper 在 X 浅色模式下不挂任何 palette 类，
+         枚举会漏掉默认纸感浅色模式；native 主题不带 xlr-themed，天然零污染。 */
       --x-fg-primary: var(--xlr-fg) !important;
       --x-fg-secondary: var(--xlr-muted) !important;
       --x-bg-primary: var(--xlr-bg) !important;
@@ -710,6 +708,15 @@
     }
     html.xlr-active.xlr-zen [data-testid="sidebarColumn"] {
       display: none !important;
+    }
+    /* 禅模式精修：左栏已收起，主列那条 border-left 是残留分隔线，必须去掉；
+       同时撤销为 TOC 让位而加的 translateX(-84px)，正文回到画面正中。 */
+    html.xlr-active.xlr-zen .xlr-main {
+      border-left: none !important;
+    }
+    html.xlr-active.xlr-zen .xlr-timeline-wrap,
+    html.xlr-active.xlr-zen [data-testid="primaryColumn"] [data-testid="cellInnerDiv"] > div {
+      transform: none !important;
     }
 
     /* Lists */
@@ -1128,8 +1135,11 @@
     #xlr-settings-backdrop {
       position: fixed;
       inset: 0;
-      /* 无暗幕：打开设置时正文保持完全可见，拖动滑块可实时肉眼预览变化 */
+      /* 无暗幕 + pointer-events:none：打开设置时正文保持完全可见且可交互，
+         滚轮能直接滚正文、边滚边调字号/行宽/主题实时预览；
+         收起改由 document mousedown 在点击抽屉/工具栏外部时触发 */
       background: transparent;
+      pointer-events: none;
       z-index: 99960;
       display: none;
     }
@@ -1607,18 +1617,36 @@
     if (!el || el.classList.contains('xlr-lp-wrapped') || el.classList.contains('xlr-quote-card')) return;
     if (el.querySelector('p, [data-block="true"]')) return;
     const rawText = el.textContent || '';
-    if (!/\n/.test(rawText) || rawText.trim().length < 40) return;
+    if (rawText.trim().length < 40) return;
 
     const sig = `${rawText.length}:${rawText.slice(0, 80)}`;
     if (el.dataset.xlrLpSig === sig) return;
 
+    // 单换行兜底：不少中文作者只敲单个回车不用空行。整篇没有空行、但单换行
+    // >= 4 处且总长 >= 160 时，退而按单换行安全切分，否则虚拟分段永远不生效。
+    const hasBlankLine = /\n[ \t]*\n/.test(rawText);
+    const singleNewlineCount = (rawText.match(/\n/g) || []).length;
+    const useSingleNewline =
+      !hasBlankLine && singleNewlineCount >= 4 && rawText.trim().length >= 160;
+
     const container = lpTextContainer(el);
     const originalNodes = Array.from(container.childNodes);
+    // 文本节点分段模式：X 新版 React 把每个段落渲染成独立文本节点、节点间不带
+    // 任何换行符，按空行/单换行都切不开（实测宝玉长推文容器内是 26 个纯文本节点）。
+    // 容器内全是文本节点且数量足够多时，每个文本节点本身就是一段；混入链接等
+    // 行内元素时不启用，避免拆碎行内结构。
+    const useTextNodeSegments =
+      !hasBlankLine &&
+      !useSingleNewline &&
+      originalNodes.length >= 4 &&
+      originalNodes.every((n) => n.nodeType === Node.TEXT_NODE) &&
+      rawText.trim().length >= 160;
     const segments = [];
     let current = [];
     const pushText = (text) => {
-      // 空行（含仅空白行）为段落边界；段内单换行保留在段内文本里
-      const parts = text.split(/\n[ \t]*\n+/);
+      // 空行（含仅空白行）为段落边界；段内单换行保留在段内文本里。
+      // 兜底模式下单换行即边界。
+      const parts = useSingleNewline ? text.split(/\r?\n/) : text.split(/\r?\n[ \t]*\r?\n+/);
       parts.forEach((part, i) => {
         if (i > 0) {
           segments.push(current);
@@ -1628,8 +1656,17 @@
       });
     };
     for (const node of originalNodes) {
-      if (node.nodeType === Node.TEXT_NODE) pushText(node.nodeValue || '');
-      else current.push(node);
+      if (node.nodeType === Node.TEXT_NODE) {
+        if (useTextNodeSegments) {
+          if (current.length) {
+            segments.push(current);
+            current = [];
+          }
+          if ((node.nodeValue || '').trim()) current.push(node);
+        } else {
+          pushText(node.nodeValue || '');
+        }
+      } else current.push(node);
     }
     segments.push(current);
 
@@ -2105,6 +2142,7 @@
     }
     state.tocSignature = sig;
     state.tocItems = [];
+    lastActiveTocId = '';
 
     const ul = document.createElement('ul');
     headings.forEach((h, idx) => {
@@ -2135,6 +2173,8 @@
     updateActiveTocItem();
   }
 
+  let lastActiveTocId = '';
+
   function updateActiveTocItem() {
     if (!state.tocItems.length) return;
     let activeId = state.tocItems[0].id;
@@ -2152,6 +2192,21 @@
     });
     const pctEl = document.getElementById('xlr-toc-pct');
     if (pctEl) pctEl.textContent = `${state.progressPct}%`;
+
+    // 章节多到目录滚出可视区时，让当前高亮项跟随滚回目录可视区内。
+    // 只在高亮项变化且确实不在容器可视范围内时触发，避免每次滚动都抢滚动条。
+    if (activeId !== lastActiveTocId) {
+      lastActiveTocId = activeId;
+      const tocEl = document.getElementById('xlr-toc');
+      const link = tocEl?.querySelector(`a[data-target-id="${CSS.escape(activeId)}"]`);
+      if (tocEl && link && tocEl.scrollHeight > tocEl.clientHeight) {
+        const tocRect = tocEl.getBoundingClientRect();
+        const linkRect = link.getBoundingClientRect();
+        if (linkRect.top < tocRect.top || linkRect.bottom > tocRect.bottom) {
+          link.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        }
+      }
+    }
   }
 
   function jumpHeading(direction) {
@@ -2343,6 +2398,11 @@
     }
     if (tag === 'li') return `- ${childrenMd.trim()}\n`;
     if (tag === 'ul' || tag === 'ol') return `\n\n${childrenMd.trim()}\n\n`;
+    // 长推文虚拟段落：wrapLongpostLead 切出的 .xlr-lp-para 原文里的 \n\n 已被吃掉，
+    // 导出 Markdown 必须在这里补回段落分隔，否则整篇会粘成一坨。
+    if (node.classList?.contains('xlr-lp-para')) {
+      return `${childrenMd.trim()}\n\n`;
+    }
     if (tag === 'p' || node.getAttribute('data-block') === 'true') {
       return `${childrenMd.trim()}\n\n`;
     }
@@ -2535,6 +2595,19 @@
     return lb;
   }
 
+  // 规范化图片 URL：去掉 ?name=... 后再比对。srcset 实际选中的 currentSrc
+  // 与 img.src 只差 name 参数时也要能对上索引，避免点第 N 张跳回第 1 张。
+  function normalizeMediaUrl(src) {
+    if (!src) return '';
+    try {
+      const u = new URL(src);
+      u.searchParams.delete('name');
+      return `${u.origin}${u.pathname}`;
+    } catch (_) {
+      return src.split('?')[0];
+    }
+  }
+
   function collectGalleryImages(focal) {
     if (!focal) return [];
     const seen = new Set();
@@ -2543,8 +2616,9 @@
       const src = img.currentSrc || img.src || '';
       if (!src || src.includes('emoji') || src.includes('profile_images')) return;
       if ((img.naturalWidth || img.width || 0) < 100) return;
-      if (seen.has(src)) return;
-      seen.add(src);
+      const key = normalizeMediaUrl(src);
+      if (seen.has(key)) return;
+      seen.add(key);
       out.push(src);
     });
     return out;
@@ -2580,7 +2654,11 @@
   function openLightbox(src) {
     const focal = document.querySelector('.xlr-focal-article');
     lbState.images = collectGalleryImages(focal);
-    const found = lbState.images.indexOf(src);
+    let found = lbState.images.indexOf(src);
+    if (found < 0) {
+      const wanted = normalizeMediaUrl(src);
+      found = lbState.images.findIndex((s) => normalizeMediaUrl(s) === wanted);
+    }
     lbState.index = found >= 0 ? found : 0;
     if (!lbState.images.length) lbState.images = [src];
     const lb = ensureLightbox();
@@ -2606,7 +2684,7 @@
 
       e.preventDefault();
       e.stopPropagation();
-      openLightbox(img.src);
+      openLightbox(img.currentSrc || img.src);
     },
     true
   );
@@ -2698,7 +2776,15 @@
 
     const backdrop = document.createElement('div');
     backdrop.id = 'xlr-settings-backdrop';
-    backdrop.addEventListener('click', () => toggleSettingsDrawer(false));
+    // 遮罩本身 pointer-events:none 不拦事件；点击抽屉与悬浮工具栏外部才收起，
+    // 工具栏按钮的开/关继续走它自己的 click-toggle，避免双触发翻转两次。
+    document.addEventListener('mousedown', (e) => {
+      if (!state.settingsOpen) return;
+      const drawer = document.getElementById('xlr-settings-drawer');
+      const toolbar = document.getElementById('xlr-toolbar');
+      if (drawer?.contains(e.target) || toolbar?.contains(e.target)) return;
+      toggleSettingsDrawer(false);
+    });
 
     const drawer = document.createElement('div');
     drawer.id = 'xlr-settings-drawer';
