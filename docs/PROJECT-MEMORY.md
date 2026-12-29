@@ -1,8 +1,8 @@
 # 项目记忆 · tampermonkey-scripts / X Longform Reader
 
 > 本文件是随仓库走的项目记忆（第一层）。换机器、换 Bot 都先读这一份，
-> 再看根目录 `CHANGELOG.md` 的逐版明细。本次收束基线：`v26.1228.6`，
-> 提交 `a2baa17`，脚本 SHA-256 `f6971a3d95e9addaf27a954020c018005c8278916ca2c8323ccd6749d8e882fc`。
+> 再看根目录 `CHANGELOG.md` 的逐版明细。本次收束基线：`v26.1229.1`，
+> 提交 `035bdb6`，脚本 SHA-256 `10fe021dbe0b1f4abd4b3a5ff96306456c1da65d163e7d01fd21ab2cbf42a096`。
 
 ## 三层记忆分工
 
@@ -16,10 +16,10 @@
 版本号变更必须五处同步：脚本 `@version`、`VERSION` 常量、根 `README.md`、
 脚本 `README.md`、`CHANGELOG.md`，然后打同名 tag 推送。
 
-## 当前状态（v26.1228.6，2026-12-28 收束）
+## 当前状态（v26.1229.1，2026-12-29 发版）
 
-- 唯一脚本：`scripts/x-longform-reader/x-longform-reader.user.js`（3240 行，单文件）。
-- 发布形态：GitHub `main` + tag `v26.1228.6`，`@updateURL`/`@downloadURL`
+- 唯一脚本：`scripts/x-longform-reader/x-longform-reader.user.js`（3250 行，单文件）。
+- 发布形态：GitHub `main` + tag `v26.1229.1`，`@updateURL`/`@downloadURL`
   指向 raw 直链，油猴可自动更新。
 - 版本规范：CalVer `vYY.MMDD.MICRO`。
 
@@ -45,6 +45,12 @@
   行宽滑块才真正生效。
 - **顶栏真名**：新版粘性顶栏是 `x-page-header-surface`
   （旧写法 `.x-page-head` 永不命中，已纠正并留 sticky 兜底）。
+- **引用卡片打标排除长文容器**：`applyLayoutMarkers()` 的
+  `article, [data-testid="quoteTweet"]` 选择器会命中内层长文正文容器
+  （`twitterArticleReadView` / `twitterArticleRichTextView` /
+  `longformRichTextComponent`），误加 `xlr-quote-card` 会被 `buildToc()`
+  过滤掉全部标题、目录为空（#1，v26.1229.1 修复）；同理导出识别引用推文
+  也要排除这些容器，真实引用推文 `article[data-testid="tweet"]` 保留。
 - **性能口径**：DOM 标记幂等增量、文本提取用 `textContent` 零重排、
   元信息与目录签名缓存；3 万字长文全套交互须 ≤2 秒。
 
