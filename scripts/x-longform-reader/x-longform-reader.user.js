@@ -107,6 +107,9 @@
     tocSignature: '',
     metaSignature: '',
     tocHiddenTemp: false,
+    tocMode: 'hidden', // 'hidden' | 'docked' | 'compact'
+    tocDrawerOpen: false,
+    tocShiftPx: 0,
     commentsExpanded: false,
     lastScrollY: window.scrollY,
     headerHidden: false,
@@ -587,11 +590,9 @@
       box-sizing: border-box !important;
     }
 
-    @media (min-width: 1420px) {
-      html.xlr-active.xlr-has-toc .xlr-timeline-wrap,
-      html.xlr-active.xlr-has-toc [data-testid="primaryColumn"] [data-testid="cellInnerDiv"] > div {
-        transform: translateX(-84px);
-      }
+    html.xlr-active.xlr-has-toc.xlr-toc-docked .xlr-timeline-wrap,
+    html.xlr-active.xlr-has-toc.xlr-toc-docked [data-testid="primaryColumn"] [data-testid="cellInnerDiv"] > div {
+      transform: translateX(var(--xlr-toc-shift, 0px));
     }
 
     /* ==================== Cuvii Typography Engine (A2) ==================== */
@@ -710,13 +711,9 @@
       display: none !important;
     }
     /* 禅模式精修：左栏已收起，主列那条 border-left 是残留分隔线，必须去掉；
-       同时撤销为 TOC 让位而加的 translateX(-84px)，正文回到画面正中。 */
+       正文偏移交由自适应 TOC 布局变量 --xlr-toc-shift 统一计算（宽屏下自动为 0px 居中）。 */
     html.xlr-active.xlr-zen .xlr-main {
       border-left: none !important;
-    }
-    html.xlr-active.xlr-zen .xlr-timeline-wrap,
-    html.xlr-active.xlr-zen [data-testid="primaryColumn"] [data-testid="cellInnerDiv"] > div {
-      transform: none !important;
     }
 
     /* Lists */
@@ -981,8 +978,8 @@
     #xlr-toc {
       position: fixed;
       top: 86px;
-      right: 24px;
-      width: 224px;
+      right: var(--xlr-toc-right, 24px);
+      width: var(--xlr-toc-width, 224px);
       max-height: calc(100vh - 170px);
       overflow-y: auto;
       padding: 12px 14px;
@@ -997,14 +994,24 @@
       z-index: 9990;
       display: none;
       scrollbar-width: thin;
+      box-sizing: border-box;
     }
-    html.xlr-active.xlr-has-toc #xlr-toc {
+    html.xlr-active.xlr-has-toc.xlr-toc-docked #xlr-toc {
       display: block;
     }
-    @media (max-width: 1360px) {
-      html.xlr-active.xlr-has-toc #xlr-toc {
-        display: none;
-      }
+    html.xlr-active.xlr-toc-compact #xlr-toc {
+      top: auto;
+      bottom: 76px;
+      right: 16px;
+      width: min(280px, calc(100vw - 32px));
+      max-height: min(62vh, calc(100vh - 140px));
+      background: color-mix(in srgb, var(--xlr-bg) 96%, transparent);
+      box-shadow: var(--xlr-shadow);
+      z-index: 99945;
+      display: none;
+    }
+    html.xlr-active.xlr-toc-compact.xlr-toc-drawer-open #xlr-toc {
+      display: block;
     }
     #xlr-toc .xlr-toc-title {
       font-size: 11px;
@@ -1868,17 +1875,14 @@
     root.classList.toggle('xlr-hide-dock', settings.hideFloatingWidgets);
     root.classList.toggle('xlr-show-progress', settings.showProgressBar);
     root.classList.toggle('xlr-lightbox-on', settings.enableLightbox);
-    root.classList.toggle(
-      'xlr-has-toc',
-      state.active && settings.showToc && !state.tocHiddenTemp && state.tocItems.length >= 2
-    );
 
     if (!state.active || !settings.autoHideHeader) {
       state.headerHidden = false;
       root.classList.remove('xlr-header-hidden');
     }
 
-    updateToolbarState();
+    updateTocLayout();
+    scheduleTocLayout();
   }
 
   // ============================================================================
@@ -2017,6 +2021,19 @@
     const tocBtn = bar.querySelector('button[data-act="toc"]');
     if (tocBtn) {
       tocBtn.style.display = state.active && state.tocItems.length >= 2 ? 'inline-flex' : 'none';
+      const tocVisible =
+        state.tocMode === 'docked'
+          ? !state.tocHiddenTemp
+          : state.tocMode === 'compact' && state.tocDrawerOpen;
+      tocBtn.classList.toggle('xlr-btn-on', tocVisible);
+      tocBtn.title =
+        state.tocMode === 'compact'
+          ? tocVisible
+            ? '收起目录面板 (T)'
+            : '展开目录面板 (T)'
+          : tocVisible
+            ? '隐藏侧边目录 (T)'
+            : '显示侧边目录 (T)';
     }
     const zenBtn = bar.querySelector('button[data-act="zen"]');
     if (zenBtn) {
@@ -2053,10 +2070,155 @@
     showToast(settings.zenMode ? '已进入禅模式（按 Z 恢复左栏）' : '已恢复左侧导航栏', '', null, 1800);
   }
 
+  const TOC_LAYOUT = {
+    MIN_WIDTH: 168,
+    IDEAL_WIDTH: 224,
+    MAX_WIDTH: 248,
+    GAP_ARTICLE: 20,
+    GAP_EDGE: 16,
+    GAP_EDGE_WIDE: 24,
+    MIN_LEFT_SLACK: 20,
+    MAX_SHIFT: 120,
+  };
+
+  let tocLayoutRaf = 0;
+
+  function scheduleTocLayout() {
+    if (tocLayoutRaf) return;
+    tocLayoutRaf = window.requestAnimationFrame(() => {
+      tocLayoutRaf = 0;
+      updateTocLayout();
+    });
+  }
+
+  function getRenderedTranslateX(el) {
+    if (!el) return 0;
+    try {
+      const transform = window.getComputedStyle(el).transform;
+      if (!transform || transform === 'none') return 0;
+      if (typeof DOMMatrixReadOnly === 'function') {
+        const m = new DOMMatrixReadOnly(transform);
+        return Number.isFinite(m.m41) ? m.m41 : 0;
+      }
+      const match = transform.match(/matrix\(([^)]+)\)/);
+      if (match) {
+        const parts = match[1].split(',').map((v) => parseFloat(v.trim()));
+        return Number.isFinite(parts[4]) ? parts[4] : 0;
+      }
+    } catch (_) {
+      // ignore
+    }
+    return 0;
+  }
+
+  function getTocLayoutTargets() {
+    const contentEl =
+      document.querySelector('.xlr-timeline-wrap') ||
+      document.querySelector('[data-testid="primaryColumn"] [data-testid="cellInnerDiv"] > div') ||
+      document.querySelector('.xlr-focal-article');
+    const mainEl =
+      document.querySelector('.xlr-main') ||
+      document.querySelector('[data-testid="primaryColumn"]') ||
+      contentEl?.parentElement;
+    return { contentEl, mainEl };
+  }
+
+  function updateTocLayout() {
+    const root = document.documentElement;
+    const hasTocData = state.active && settings.showToc && state.tocItems.length >= 2;
+
+    if (!hasTocData) {
+      state.tocMode = 'hidden';
+      state.tocDrawerOpen = false;
+      state.tocShiftPx = 0;
+      root.style.setProperty('--xlr-toc-shift', '0px');
+      root.classList.remove('xlr-has-toc', 'xlr-toc-docked', 'xlr-toc-compact', 'xlr-toc-drawer-open');
+      updateToolbarState();
+      return;
+    }
+
+    const viewportW = document.documentElement.clientWidth || window.innerWidth;
+    const { contentEl, mainEl } = getTocLayoutTargets();
+
+    let canDock = false;
+    let shiftPx = 0;
+    let tocWidth = TOC_LAYOUT.IDEAL_WIDTH;
+    let tocRightPx = TOC_LAYOUT.GAP_EDGE_WIDE;
+
+    if (contentEl) {
+      const contentRect = contentEl.getBoundingClientRect();
+      if (contentRect.width >= 120) {
+        const renderedTx = getRenderedTranslateX(contentEl);
+        const unshiftedLeft = contentRect.left - renderedTx;
+        const unshiftedRight = contentRect.right - renderedTx;
+        const mainLeft = mainEl ? Math.max(0, mainEl.getBoundingClientRect().left) : 0;
+        const leftSlack = Math.max(0, unshiftedLeft - mainLeft);
+        const rightRaw = Math.max(0, viewportW - unshiftedRight);
+
+        const maxShift = Math.min(TOC_LAYOUT.MAX_SHIFT, Math.max(0, leftSlack - TOC_LAYOUT.MIN_LEFT_SLACK));
+        const maxRightGutter = rightRaw + maxShift;
+        const minRequiredGutter = TOC_LAYOUT.MIN_WIDTH + TOC_LAYOUT.GAP_ARTICLE + TOC_LAYOUT.GAP_EDGE;
+
+        if (maxRightGutter >= minRequiredGutter) {
+          canDock = true;
+          const edgeGap =
+            rightRaw >= TOC_LAYOUT.IDEAL_WIDTH + TOC_LAYOUT.GAP_ARTICLE + TOC_LAYOUT.GAP_EDGE_WIDE
+              ? TOC_LAYOUT.GAP_EDGE_WIDE
+              : TOC_LAYOUT.GAP_EDGE;
+          const idealGutter = TOC_LAYOUT.IDEAL_WIDTH + TOC_LAYOUT.GAP_ARTICLE + edgeGap;
+          const neededShift = Math.max(0, idealGutter - rightRaw);
+          shiftPx = Math.round(Math.min(maxShift, neededShift));
+
+          const actualGutter = rightRaw + shiftPx;
+          const availableForToc = actualGutter - TOC_LAYOUT.GAP_ARTICLE - edgeGap;
+          tocWidth = Math.round(
+            Math.max(TOC_LAYOUT.MIN_WIDTH, Math.min(TOC_LAYOUT.MAX_WIDTH, availableForToc))
+          );
+
+          const articleFinalRight = unshiftedRight - shiftPx;
+          const minLeft = articleFinalRight + TOC_LAYOUT.GAP_ARTICLE;
+          const maxLeft = viewportW - edgeGap - tocWidth;
+          const chosenLeft = Math.max(minLeft, Math.min(maxLeft, articleFinalRight + 32));
+          tocRightPx = Math.max(edgeGap, Math.round(viewportW - chosenLeft - tocWidth));
+        }
+      }
+    }
+
+    if (canDock) {
+      state.tocMode = 'docked';
+      state.tocDrawerOpen = false;
+      const showDocked = !state.tocHiddenTemp;
+      state.tocShiftPx = showDocked ? shiftPx : 0;
+
+      root.style.setProperty('--xlr-toc-width', `${tocWidth}px`);
+      root.style.setProperty('--xlr-toc-right', `${tocRightPx}px`);
+      root.style.setProperty('--xlr-toc-shift', `${showDocked ? -shiftPx : 0}px`);
+
+      root.classList.toggle('xlr-has-toc', showDocked);
+      root.classList.add('xlr-toc-docked');
+      root.classList.remove('xlr-toc-compact', 'xlr-toc-drawer-open');
+    } else {
+      state.tocMode = 'compact';
+      state.tocShiftPx = 0;
+      root.style.setProperty('--xlr-toc-shift', '0px');
+
+      root.classList.remove('xlr-toc-docked');
+      root.classList.add('xlr-toc-compact');
+      root.classList.toggle('xlr-toc-drawer-open', state.tocDrawerOpen);
+      root.classList.toggle('xlr-has-toc', state.tocDrawerOpen);
+    }
+
+    updateToolbarState();
+  }
+
   function toggleTocVisibility() {
     if (!state.active || state.tocItems.length < 2) return;
-    state.tocHiddenTemp = !state.tocHiddenTemp;
-    applySettingsToDom();
+    if (state.tocMode === 'compact') {
+      state.tocDrawerOpen = !state.tocDrawerOpen;
+    } else {
+      state.tocHiddenTemp = !state.tocHiddenTemp;
+    }
+    updateTocLayout();
   }
 
   // ============================================================================
@@ -2172,6 +2334,10 @@
       a.addEventListener('click', (e) => {
         e.preventDefault();
         h.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        if (state.tocMode === 'compact' && state.tocDrawerOpen) {
+          state.tocDrawerOpen = false;
+          updateTocLayout();
+        }
       });
       li.appendChild(a);
       ul.appendChild(li);
@@ -3089,6 +3255,11 @@
         toggleSettingsDrawer(false);
         return;
       }
+      if (state.tocMode === 'compact' && state.tocDrawerOpen) {
+        state.tocDrawerOpen = false;
+        updateTocLayout();
+        return;
+      }
     }
 
     if (!settings.enableShortcuts) return;
@@ -3187,6 +3358,7 @@
       state.url = newUrl;
       state.pageKey = newKey;
       state.tocHiddenTemp = false;
+      state.tocDrawerOpen = false;
       state.tocSignature = '';
       state.metaSignature = '';
       state.commentsExpanded = false;
@@ -3226,6 +3398,22 @@
     ensureToolbar();
     ensureProgressBar();
     window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', scheduleTocLayout, { passive: true });
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', scheduleTocLayout, { passive: true });
+    }
+    document.addEventListener('click', (e) => {
+      if (state.tocMode !== 'compact' || !state.tocDrawerOpen) return;
+      if (e.target.closest('#xlr-toc') || e.target.closest('#xlr-toolbar')) return;
+      state.tocDrawerOpen = false;
+      updateTocLayout();
+    });
+    if (typeof ResizeObserver === 'function') {
+      const ro = new ResizeObserver(() => {
+        if (state.active && state.tocItems.length >= 2) scheduleTocLayout();
+      });
+      ro.observe(document.documentElement);
+    }
 
     const observer = new MutationObserver(() => {
       if (state.selfMutating) return;
