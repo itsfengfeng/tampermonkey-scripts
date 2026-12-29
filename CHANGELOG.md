@@ -2,6 +2,13 @@
 
 本仓库采用 [CalVer](https://calver.org/)：`vYY.MMDD.MICRO`。
 
+## v26.1229.2 (2026-12-29)
+
+### 社区贡献：自适应悬浮目录布局（PR #3，by @Justinxueking）
+- **取消写死的分辨率断点**：移除 `@media (max-width: 1360px)` 强制隐藏与 `@media (min-width: 1420px)` 固定左移 `-84px`；新增 `updateTocLayout()` 按视口宽度、正文实际宽度与左右余量实时计算目录宽度（168–248px）、右侧位置与正文避让偏移 `--xlr-toc-shift`。
+- **双模式平滑切换**：空间充足时为右侧悬浮目录（`docked`），与正文恒定保持 ≥20px 安全间距；空间不足时自动切为紧凑抽屉（`compact`），正文回中，底部 `☰` / `T` 可展开抽屉，点击章节跳转、按 `Esc` 或点空白处自动收起。
+- **动态响应**：接入 `resize`、`visualViewport.resize`、`ResizeObserver` 与设置变更联动，窗口缩放与浏览器缩放（Zoom）时自动重算，无需刷新页面。
+
 ## v26.1229.1 (2026-12-29)
 
 ### 社区贡献修复（真实浏览器断言 + 截图验收）
