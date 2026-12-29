@@ -1740,6 +1740,14 @@
     });
   }
 
+  function isArticleReadContainer(el) {
+    return Boolean(
+      el?.matches?.(
+        '[data-testid="twitterArticleReadView"], [data-testid="twitterArticleRichTextView"], [data-testid="longformRichTextComponent"]'
+      )
+    );
+  }
+
   function applyLayoutMarkers() {
     if (!state.active) return null;
 
@@ -1766,7 +1774,9 @@
 
       const quoteScope = focal.closest('li') || focal;
       quoteScope.querySelectorAll('article, [data-testid="quoteTweet"]').forEach((qt) => {
-        if (qt !== focal && !qt.closest('div[role="article"]')) addClassOnce(qt, 'xlr-quote-card');
+        if (qt !== focal && !isArticleReadContainer(qt) && !qt.closest('div[role="article"]')) {
+          addClassOnce(qt, 'xlr-quote-card');
+        }
       });
 
       const proseNodes = focal.querySelectorAll(
@@ -2464,7 +2474,7 @@
       const quoteCard =
         focal.querySelector('.xlr-quote-card') ||
         Array.from(quoteScope.querySelectorAll('article, [data-testid="quoteTweet"]')).find(
-          (qt) => qt !== focal && !qt.closest('div[role="article"]')
+          (qt) => qt !== focal && !isArticleReadContainer(qt) && !qt.closest('div[role="article"]')
         );
       if (quoteCard) {
         const qtHandle = extractHandle(quoteCard);
