@@ -2,6 +2,11 @@
 
 本仓库采用 [CalVer](https://calver.org/)：`vYY.MMDD.MICRO`。
 
+## v26.1229.1 (2026-12-29)
+
+### 社区贡献修复（真实浏览器断言 + 截图验收）
+- **修复 X 原生长文正文被误标为引用卡片导致目录为空**（#1 / PR #2，by @Justinxueking）：`applyLayoutMarkers()` 的引用卡片选择器会把内层长文容器 `article[data-testid="twitterArticleReadView"]` 误判为引用推文并加上 `xlr-quote-card`，导致 `buildToc()` 过滤 `.xlr-quote-card` 内部标题时把整篇的 H1/H2 全部滤掉，右侧悬浮目录与 `☰` 目录按钮不显示。新增 `isArticleReadContainer()` 排除 `twitterArticleReadView` / `twitterArticleRichTextView` / `longformRichTextComponent`，引用卡片打标与 Markdown 导出识别引用推文时不再误伤正文容器；正文内真实引用推文（`article[data-testid="tweet"]`）的卡片样式保留。
+
 ## v26.1228.6 (2026-12-28)
 
 ### 复审 Bug 修复与体验打磨（真实浏览器点击 + 截图验收）

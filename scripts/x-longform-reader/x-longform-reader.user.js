@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         X Longform Reader
 // @namespace    https://github.com/itsfengfeng/tampermonkey-scripts
-// @version      26.1228.6
+// @version      26.1229.1
 // @description  专为 X (Twitter) 桌面端长文与长推文打造的现代排版与沉浸阅读增强脚本（遵循 Cuvii Web 字体排版原则）
 // @author       itsfengfeng
 // @match        https://x.com/*
@@ -22,7 +22,7 @@
 (() => {
   'use strict';
 
-  const VERSION = 'v26.1228.6';
+  const VERSION = 'v26.1229.1';
 
   const STORAGE_KEYS = {
     SETTINGS: 'xlr_settings_v2',

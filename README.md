@@ -8,7 +8,7 @@
 
 | 脚本 | 说明 | 当前版本 | 一键安装 |
 | :--- | :--- | :--- | :--- |
-| [X Longform Reader](./scripts/x-longform-reader/README.md) | 优化 X (Twitter) 长文与长推文的桌面端排版与沉浸阅读体验 | `v26.1228.6` | [安装 / 更新](https://raw.githubusercontent.com/itsfengfeng/tampermonkey-scripts/main/scripts/x-longform-reader/x-longform-reader.user.js) |
+| [X Longform Reader](./scripts/x-longform-reader/README.md) | 优化 X (Twitter) 长文与长推文的桌面端排版与沉浸阅读体验 | `v26.1229.1` | [安装 / 更新](https://raw.githubusercontent.com/itsfengfeng/tampermonkey-scripts/main/scripts/x-longform-reader/x-longform-reader.user.js) |
 
 ## 安装方式
 
