@@ -1,8 +1,8 @@
 # 项目记忆 · tampermonkey-scripts / X Longform Reader
 
 > 本文件是随仓库走的项目记忆（第一层）。换机器、换 Bot 都先读这一份，
-> 再看根目录 `CHANGELOG.md` 的逐版明细。本次收束基线：`v26.1229.1`，
-> 提交 `035bdb6`，脚本 SHA-256 `10fe021dbe0b1f4abd4b3a5ff96306456c1da65d163e7d01fd21ab2cbf42a096`。
+> 再看根目录 `CHANGELOG.md` 的逐版明细。本次收束基线：`v26.1229.2`，
+> 提交 `1bd4093`，脚本 SHA-256 `e362c6800018a57e364c5d990cf9683a7eecc6b4513bfead523413dd57dc50df`。
 
 ## 三层记忆分工
 
@@ -16,10 +16,10 @@
 版本号变更必须五处同步：脚本 `@version`、`VERSION` 常量、根 `README.md`、
 脚本 `README.md`、`CHANGELOG.md`，然后打同名 tag 推送。
 
-## 当前状态（v26.1229.1，2026-12-29 发版）
+## 当前状态（v26.1229.2，2026-12-29 发版）
 
-- 唯一脚本：`scripts/x-longform-reader/x-longform-reader.user.js`（3250 行，单文件）。
-- 发布形态：GitHub `main` + tag `v26.1229.1`，`@updateURL`/`@downloadURL`
+- 唯一脚本：`scripts/x-longform-reader/x-longform-reader.user.js`（3438 行，单文件）。
+- 发布形态：GitHub `main` + tag `v26.1229.2`，`@updateURL`/`@downloadURL`
   指向 raw 直链，油猴可自动更新。
 - 版本规范：CalVer `vYY.MMDD.MICRO`。
 
@@ -45,6 +45,11 @@
   行宽滑块才真正生效。
 - **顶栏真名**：新版粘性顶栏是 `x-page-header-surface`
   （旧写法 `.x-page-head` 永不命中，已纠正并留 sticky 兜底）。
+- **自适应悬浮目录（v26.1229.2）**：不再用固定媒体查询断点，`updateTocLayout()`
+  按视口/正文实际宽度实时算 `--xlr-toc-width`（168–248px）、`--xlr-toc-right`
+  与正文避让 `--xlr-toc-shift`；空间足够走 `docked`（与正文 ≥20px 间距），
+  不足自动切 `compact` 抽屉（`☰`/`T` 展开，`Esc`/点空白/跳章节关闭）；
+  `resize`、`visualViewport.resize`、`ResizeObserver`、设置变更均联动重算。
 - **引用卡片打标排除长文容器**：`applyLayoutMarkers()` 的
   `article, [data-testid="quoteTweet"]` 选择器会命中内层长文正文容器
   （`twitterArticleReadView` / `twitterArticleRichTextView` /
