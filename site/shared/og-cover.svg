@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" fill="none">
+  <rect width="1200" height="630" fill="#fafaf9"/>
+  <rect x="56" y="56" width="1088" height="518" rx="28" fill="#ffffff" stroke="#e5e5e4" stroke-width="2"/>
+  <rect x="108" y="112" width="212" height="40" rx="20" fill="#f4f4f5" stroke="#e5e5e4" stroke-width="1.5"/>
+  <circle cx="132" cy="132" r="6" fill="#16a34a"/>
+  <text x="150" y="138" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" fill="#3f3f46">v27.0102.1 · Live</text>
+  <rect x="106" y="218" width="448" height="56" rx="10" fill="#fef08a"/>
+  <text x="108" y="260" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Noto Sans SC', sans-serif" font-size="56" font-weight="700" fill="#18181b">先过滤杂音，再慢慢看视频</text>
+  <text x="108" y="330" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Noto Sans SC', sans-serif" font-size="28" fill="#52525b">YouTube Smart Filter · 语言开关与去噪、硬指标、无损排序彻底分离</text>
+  <g transform="translate(108, 398)">
+    <rect x="0" y="0" width="248" height="114" rx="16" fill="#fafaf9" stroke="#e5e5e4" stroke-width="1.5"/>
+    <rect x="18" y="18" width="124" height="54" rx="8" fill="#18181b"/>
+    <rect x="158" y="22" width="72" height="14" rx="7" fill="#d4d4d8"/>
+    <rect x="158" y="46" width="52" height="12" rx="6" fill="#e4e4e7"/>
+    <text x="18" y="96" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="16" font-weight="600" fill="#18181b">留 · 中文长视频</text>
+  </g>
+  <g transform="translate(384, 398)">
+    <rect x="0" y="0" width="248" height="114" rx="16" fill="#fafaf9" stroke="#e5e5e4" stroke-width="1.5"/>
+    <rect x="18" y="18" width="124" height="54" rx="8" fill="#27272a"/>
+    <rect x="158" y="22" width="72" height="14" rx="7" fill="#d4d4d8"/>
+    <rect x="158" y="46" width="56" height="12" rx="6" fill="#fef08a"/>
+    <text x="18" y="96" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="16" font-weight="600" fill="#18181b">补救 · 纯汉字日语</text>
+  </g>
+  <g transform="translate(660, 398)" opacity="0.52">
+    <rect x="0" y="0" width="248" height="114" rx="16" fill="#fafaf9" stroke="#e5e5e4" stroke-width="1.5" stroke-dasharray="6 4"/>
+    <rect x="18" y="18" width="124" height="54" rx="8" fill="#e4e4e7"/>
+    <rect x="158" y="22" width="72" height="14" rx="7" fill="#e4e4e7"/>
+    <rect x="158" y="46" width="50" height="12" rx="6" fill="#fca5a5"/>
+    <text x="18" y="96" font-family="-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif" font-size="16" font-weight="600" fill="#71717a">藏 · Shorts / 广告 / 机翻</text>
+  </g>
+  <text x="938" y="465" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" fill="#71717a">itsfengfeng/</text>
+  <text x="938" y="492" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" fill="#18181b" font-weight="600">userscripts</text>
+</svg>

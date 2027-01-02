@@ -112,3 +112,19 @@
     - `Adapter.collectCards` 必须排除嵌套在 `ytd-video-renderer`、`ytd-compact-video-renderer`、`ytd-grid-video-renderer`、`ytd-expandable-metadata-renderer`、`yt-lockup-view-model` 内的章节列表（避免 `ytd-horizontal-card-list-renderer` 被误判为混杂货架隐藏）。
     - `.ysf-badge-wrap` 经 `Adapter.resolveBadgeHost` 挂载到卡片内部纵向文字/元信息容器（不直接挂横向 flex 根节点），且 `.ysf-badge` / `.ysf-mini-btn` 强制 `white-space: nowrap; flex-shrink: 0;`。兼容 YouTube 2027 新版 camelCase 类名（`.ytLockupMetadataViewModelTextContainer` / `.ytLockupViewModelMetadata` / `.ytLockupMetadataViewModelTitle` / `.ytContentMetadataViewModelMetadataRow` / `.ytBadgeShapeText`）与旧版 kebab-case BEM 类名，并以 `yt-lockup-view-model` 作为 `ytd-rich-item-renderer` 的兜底容器。
     - 语言检测汉字特征表拆分为严格两两互斥的 4 集合（`JP_DISTINCT_SET` / `SC_ONLY_CHARS` / `TC_STRICT_ONLY_CHARS` / `TC_JP_SHARED_NON_SC`），兼顾高频繁中识别与纯汉字日语补救，绝不把与日语新字体共享的字放进 `TC_STRICT_ONLY_CHARS`。
+
+## 多脚本推广站与自动同步架构（2027-01-02，已通过真机验收并上线 Pages）
+
+- **方案定位**：同仓静态站（纯原生 HTML + CSS + ES6 JS，零前端框架、零外部 npm 依赖），两层复用结构：
+  - `site/shared/`：公共外壳（明暗双主题 CSS 变量、导航、设备识别安装按钮、安全内联 Markdown 与更新日志渲染器、`favicon.svg` / `og-cover.svg`），后续给 `x-longform-reader` 加推广页可直接复用。
+  - `site/index.html`（+ `home.css` / `home.js`）：仓库脚本合集总览页，从构建生成的 `manifest.json` 与 `changelog.json` 自动渲染，新增脚本只需按约定建仓 `scripts/<name>/<name>.user.js`。
+  - `site/youtube-smart-filter/`（`index.html` / `page.css` / `samples.js` / `demo.js`）：YouTube Smart Filter 专属推广页与 12 张样本卡片实时交互演示沙盒。
+- **零依赖构建脚本**：`tools/build-site.mjs`（仅用 Node 内置 `node:fs` / `node:path` / `node:crypto` / `node:url`），输出完整静态站到 `dist/`（已写入 `.gitignore`）：
+  1. 复制 `site/` 并创建 `dist/.nojekyll`。
+  2. 扫描 `scripts/<name>/<name>.user.js` 头部 `@name` / `@version` / `@description` / `@match` / `@downloadURL` / `@updateURL` 并计算 SHA-256。
+  3. 自动解析根 `CHANGELOG.md` 切出结构化 `dist/changelog.json`。
+  4. 生成 `dist/manifest.json`（含所有脚本当前版本、更新时间、简介、安装链接、演示路径、最新改动摘要与 `recentReleases`），供总览页与 `https://itsfengfeng.github.io/` 同源读取。
+  5. **原样包装生产引擎**：将 `scripts/youtube-smart-filter/youtube-smart-filter.user.js` 未修改原文包入 IIFE（遮蔽 `window` / `document` / `unsafeWindow` / `GM_*` 并捕获 `module.exports` 到 `globalThis.__YSF_ENGINE__` / `window.__YSF_ENGINE__`）输出 `dist/youtube-smart-filter/engine.js`，演示页直接运行真实 `Parser` / `RuleEngine` / `Sorter` / `PRESETS` / `VERSION`，绝不触发 `bootstrap()`，也不改动生产脚本本身。
+- **CI 部署工作流**：`.github/workflows/deploy-pages.yml`（监听 `push main` 与 `workflow_dispatch`，执行 `node tools/build-site.mjs` 并通过官方 Pages Actions 部署 `dist/`）。
+- **路径约定**：页面内全部静态资源与 JSON 请求使用相对路径，同时兼容本地静态服务器与 `https://itsfengfeng.github.io/tampermonkey-scripts/` 子路径部署。
+- **当前状态**：已通过 ego-browser PC（1440px）与手机（375px）双主题交互与截图实测（已修复移动端 `.demo-address` 省略号显示），并经 GitHub Actions（`build_type=workflow`）发布至 GitHub Pages。

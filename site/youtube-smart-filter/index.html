@@ -1,0 +1,367 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>YouTube Smart Filter · 多语言识别与信息流过滤排序</title>
+    <meta
+      name="description"
+      content="给 YouTube 装上可自定义的过滤与排序规则。语言开关与去噪、硬指标、无损排序彻底分离，零依赖，直接在浏览器试玩。"
+    />
+    <meta name="color-scheme" content="light dark" />
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="zh_CN" />
+    <meta property="og:title" content="YouTube Smart Filter · 先过滤杂音，再慢慢看视频" />
+    <meta
+      property="og:description"
+      content="在线交互试玩 4 套预设、自动机翻识破、纯汉字日语补救、VIP 放行与 CSS order 无损排序。"
+    />
+    <meta
+      property="og:url"
+      content="https://itsfengfeng.github.io/tampermonkey-scripts/youtube-smart-filter/"
+    />
+    <meta
+      property="og:image"
+      content="https://itsfengfeng.github.io/tampermonkey-scripts/shared/og-cover.svg"
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="YouTube Smart Filter · 先过滤杂音，再慢慢看视频" />
+    <meta
+      name="twitter:description"
+      content="在线交互试玩 4 套预设、自动机翻识破、纯汉字日语补救、VIP 放行与 CSS order 无损排序。"
+    />
+    <meta
+      name="twitter:image"
+      content="https://itsfengfeng.github.io/tampermonkey-scripts/shared/og-cover.svg"
+    />
+    <link rel="icon" type="image/svg+xml" href="../shared/favicon.svg" />
+    <script>
+      try {
+        var t = localStorage.getItem('ts_site_theme');
+        if (t === 'dark' || t === 'light') {
+          document.documentElement.setAttribute('data-theme', t);
+        }
+      } catch (_e) {}
+    </script>
+    <link rel="stylesheet" href="../shared/base.css" />
+    <link rel="stylesheet" href="./page.css" />
+  </head>
+  <body>
+    <!-- 1. 吸顶导航 -->
+    <header class="site-header">
+      <div class="container header-inner">
+        <a class="brand" href="../">
+          <img class="brand-mark" src="../shared/favicon.svg" alt="" width="24" height="24" />
+          <span>YouTube Smart Filter</span>
+        </a>
+        <nav class="header-nav" aria-label="页面导航">
+          <a class="nav-link nav-link-hide-sm" href="../">全部脚本</a>
+          <a class="nav-link nav-link-hide-sm" href="#demo">在线演示</a>
+          <a class="nav-link nav-link-hide-sm" href="#features">核心能力</a>
+          <a class="nav-link nav-link-hide-sm" href="#install">安装问答</a>
+          <a class="nav-link nav-link-hide-sm" href="#changelog">更新日志</a>
+          <button
+            type="button"
+            class="theme-toggle"
+            data-theme-toggle
+            aria-label="切换明暗外观"
+          >
+            <span>深色</span>
+          </button>
+        </nav>
+      </div>
+    </header>
+
+    <main>
+      <!-- 2. 首屏 -->
+      <section class="ysf-hero">
+        <div class="container">
+          <a class="release-pill" href="#changelog">
+            <span class="release-dot" aria-hidden="true"></span>
+            <span class="release-pill-ver tabular-nums" id="ysf-release-ver">v27.0102.1</span>
+            <span>最新改动 →</span>
+          </a>
+          <h1 class="ysf-title">
+            先过滤杂音，<span class="hl">再慢慢看视频</span>
+          </h1>
+          <p class="ysf-subtitle">
+            屏蔽 Shorts、广告和自动机翻，按播放量、发布时间与日均热度无损排序。语言过滤做成独立开关，不看外语也能照常用。
+          </p>
+          <div class="ysf-hero-actions">
+            <a
+              class="btn btn-primary"
+              href="https://raw.githubusercontent.com/itsfengfeng/tampermonkey-scripts/main/scripts/youtube-smart-filter/youtube-smart-filter.user.js"
+              data-install-btn="1"
+              data-install-url="https://raw.githubusercontent.com/itsfengfeng/tampermonkey-scripts/main/scripts/youtube-smart-filter/youtube-smart-filter.user.js"
+              data-pc-label="一键安装油猴脚本"
+              data-mobile-label="复制安装链接发到电脑"
+            >
+              一键安装油猴脚本
+            </a>
+            <a class="btn btn-secondary" href="#demo">先试玩交互演示</a>
+          </div>
+          <p class="ysf-hero-note">开源单文件 · 零外部依赖 · 控制台零 Trusted Types 报错</p>
+          <ul class="feature-pills" aria-label="关键特性">
+            <li class="feature-pill">语言开关独立</li>
+            <li class="feature-pill">识破自动机翻</li>
+            <li class="feature-pill">CSS 无损排序</li>
+            <li class="feature-pill">Trusted Types 安全</li>
+          </ul>
+        </div>
+      </section>
+
+      <!-- 3. 实时交互演示框 -->
+      <section class="demo-section" id="demo">
+        <div class="container">
+          <div class="demo-preset-bar">
+            <div
+              class="preset-segmented"
+              id="demo-preset-segmented"
+              role="group"
+              aria-label="场景预设切换（快捷键 1 到 4）"
+            ></div>
+            <span class="demo-hint-hint">按键盘 1–4 切换预设 · 悬停可预览受影响卡片</span>
+          </div>
+
+          <div class="demo-window">
+            <div class="demo-chrome">
+              <div class="demo-chrome-left">
+                <div class="window-dots" aria-hidden="true">
+                  <span class="window-dot"></span>
+                  <span class="window-dot"></span>
+                  <span class="window-dot"></span>
+                </div>
+                <span class="demo-address">youtube.com · real-engine sandbox</span>
+              </div>
+              <div class="demo-chrome-right">
+                <button
+                  type="button"
+                  class="demo-counter-btn tabular-nums"
+                  id="demo-counter-btn"
+                  title="点击查看被拦截清单"
+                >
+                  留 12 / 藏 0
+                </button>
+                <button type="button" class="demo-reset-btn" id="demo-reset-btn">
+                  重置演示
+                </button>
+              </div>
+            </div>
+
+            <div class="demo-controls">
+              <div class="demo-control-group">
+                <label class="demo-select-label">
+                  <select
+                    class="demo-select"
+                    id="demo-sort-select"
+                    aria-label="客户端无损排序"
+                  ></select>
+                </label>
+                <label class="demo-select-label">
+                  <select
+                    class="demo-select"
+                    id="demo-action-select"
+                    aria-label="命中后的处置方式"
+                  ></select>
+                </label>
+              </div>
+
+              <div class="demo-control-group" id="demo-toggle-chips" aria-label="规则快捷开关"></div>
+
+              <button
+                type="button"
+                class="demo-hidden-toggle"
+                id="demo-hidden-toggle"
+              >
+                查看被拦清单
+              </button>
+            </div>
+
+            <div class="demo-channel-bar" id="demo-channel-bar" hidden></div>
+
+            <div class="hidden-panel" id="demo-hidden-panel" hidden>
+              <div class="hidden-panel-head">
+                <h3>被拦截清单（真实 RuleEngine 命中原因）</h3>
+                <button type="button" class="mini-action-btn" id="demo-hidden-close">
+                  收起
+                </button>
+              </div>
+              <div class="hidden-list" id="demo-hidden-list"></div>
+            </div>
+
+            <div class="demo-stage">
+              <div class="demo-cards-grid" id="demo-cards-grid"></div>
+              <div class="demo-fade-bottom" aria-hidden="true"></div>
+            </div>
+          </div>
+
+          <p class="demo-footnote">
+            演示框直接运行本仓生产脚本导出的 Parser、RuleEngine、Sorter 与预设，无手写假规则。
+          </p>
+        </div>
+      </section>
+
+      <!-- 4. 4 格 1px 细线卖点卡 -->
+      <section class="section" id="features">
+        <div class="container">
+          <div class="section-header">
+            <h2 class="section-title">为什么值得装进浏览器</h2>
+            <p class="section-desc">
+              不改网页结构、不篡改接口返回，只做克制而可靠的筛选与排序。
+            </p>
+          </div>
+          <div class="hairline-grid">
+            <div class="hairline-cell">
+              <span class="hairline-cell-index">01 / DECOUPLED</span>
+              <h3>语言开关与通用规则彻底分离</h3>
+              <p>
+                关掉语言过滤后，Shorts、广告、已看阈值、硬指标筛选、VIP 放行、黑名单与排序照常工作。
+              </p>
+            </div>
+            <div class="hairline-cell">
+              <span class="hairline-cell-index">02 / PRECISION</span>
+              <h3>多语识别自带防误杀规则</h3>
+              <p>
+                联合标题、频道名和简介判断语种。中文夹单个「の」不误判，纯汉字日语靠上下文补救，自动机翻直接识破。
+              </p>
+            </div>
+            <div class="hairline-cell">
+              <span class="hairline-cell-index">03 / LOSSLESS</span>
+              <h3>双轨无损排序不卡死翻页</h3>
+              <p>
+                搜索页走原生 sp 参数粗排，全站靠 CSS order 无损精排。加载哨兵固定垫底，绝不搬动 DOM 节点。
+              </p>
+            </div>
+            <div class="hairline-cell">
+              <span class="hairline-cell-index">04 / SAFE</span>
+              <h3>严格遵守 Trusted Types 与只读监听</h3>
+              <p>
+                全文零 innerHTML 拼接，深浅主题随 YouTube 自动切换。仅复制读取接口副本，绝不修改响应内容。
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. 三步安装与折叠问答 -->
+      <section class="section" id="install">
+        <div class="container">
+          <div class="section-header">
+            <h2 class="section-title">三步装好，随时调整</h2>
+            <p class="section-desc">
+              按 Alt + F 打开设置抽屉，按页面独立开启首页、搜索页、订阅页与播放页侧栏。
+            </p>
+          </div>
+
+          <div class="install-steps">
+            <div class="install-step">
+              <span class="install-step-num">1</span>
+              <h3>装好油猴扩展</h3>
+              <p>Chrome / Edge / Firefox 安装 Tampermonkey 或 Violentmonkey。</p>
+            </div>
+            <div class="install-step">
+              <span class="install-step-num">2</span>
+              <h3>点击按钮直装</h3>
+              <p>电脑点「一键安装油猴脚本」确认安装；手机点按钮复制链接发回电脑打开。</p>
+            </div>
+            <div class="install-step">
+              <span class="install-step-num">3</span>
+              <h3>刷新 YouTube 开用</h3>
+              <p>顶部会出现紧凑工具条，点预设切换或按 Alt + F 展开完整规则面板。</p>
+            </div>
+          </div>
+
+          <div class="accordion-list">
+            <details class="accordion-item">
+              <summary>
+                <span class="faq-title-text">我不筛选语言，只去 Shorts 和按播放排序可以吗？</span>
+                <svg class="accordion-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m6 9 6 6 6-6"></path>
+                </svg>
+              </summary>
+              <div class="accordion-body">
+                可以。默认就是「极简去噪」预设，语言过滤总开关处于关闭状态。你可以只开去 Shorts、去广告、已看阈值和日均热度排序，不碰任何语言规则。
+              </div>
+            </details>
+
+            <details class="accordion-item">
+              <summary>
+                <span class="faq-title-text">为什么不用搬动 DOM 的方式排序？</span>
+                <svg class="accordion-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m6 9 6 6 6-6"></path>
+                </svg>
+              </summary>
+              <div class="accordion-body">
+                直接挪动 YouTube 卡片节点容易打乱前端状态和无限滚动加载。改用 CSS order 重排后，节点还在原位，续载标记固定垫底，关闭排序立刻还原默认顺序。
+              </div>
+            </details>
+
+            <details class="accordion-item">
+              <summary>
+                <span class="faq-title-text">误伤了喜欢的频道怎么办？</span>
+                <svg class="accordion-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m6 9 6 6 6-6"></path>
+                </svg>
+              </summary>
+              <div class="accordion-body">
+                点顶部「留 X / 藏 Y」打开被拦清单，就能看到每条视频被拦的原因，并一键「本页放行」或「加 VIP 白名单」。VIP 频道优先级最高，会跳过语言、播放量、时长与发布时间限制。
+              </div>
+            </details>
+
+            <details class="accordion-item">
+              <summary>
+                <span class="faq-title-text">脚本会上传观看记录或修改接口数据吗？</span>
+                <svg class="accordion-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m6 9 6 6 6-6"></path>
+                </svg>
+              </summary>
+              <div class="accordion-body">
+                不会。全部配置存在浏览器本地的油猴存储中，接口监听仅克隆读取响应副本用来提取精确播放量与观看进度，绝不发送外站请求。
+              </div>
+            </details>
+          </div>
+        </div>
+      </section>
+
+      <!-- 6. 自动生成的更新日志 -->
+      <section class="section" id="changelog">
+        <div class="container">
+          <div class="section-header">
+            <h2 class="section-title">更新日志</h2>
+            <p class="section-desc">
+              构建时自动解析根目录 CHANGELOG.md，默认展开最新 3 版。
+            </p>
+          </div>
+          <div id="ysf-changelog"></div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <span>MIT License · YouTube Smart Filter</span>
+        <div class="footer-links">
+          <a href="../">返回脚本合集</a>
+          <a
+            href="https://github.com/itsfengfeng/tampermonkey-scripts/blob/main/scripts/youtube-smart-filter/README.md"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            完整说明文档
+          </a>
+          <a
+            href="https://github.com/itsfengfeng/tampermonkey-scripts/issues"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            反馈问题
+          </a>
+        </div>
+      </div>
+    </footer>
+
+    <!-- Real production engine wrapped by tools/build-site.mjs -->
+    <script src="./engine.js"></script>
+    <script type="module" src="./demo.js"></script>
+  </body>
+</html>

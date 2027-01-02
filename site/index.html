@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Tampermonkey Scripts · 浏览器油猴脚本合集</title>
+    <meta
+      name="description"
+      content="开源零依赖油猴脚本合集：YouTube Smart Filter 多语言信息流过滤排序、X Longform Reader 长文沉浸排版阅读。"
+    />
+    <meta name="color-scheme" content="light dark" />
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="zh_CN" />
+    <meta property="og:title" content="Tampermonkey Scripts · 浏览器油猴脚本合集" />
+    <meta
+      property="og:description"
+      content="零依赖、本地运行、可审计。收录 YouTube Smart Filter 与 X Longform Reader。"
+    />
+    <meta property="og:url" content="https://itsfengfeng.github.io/tampermonkey-scripts/" />
+    <meta
+      property="og:image"
+      content="https://itsfengfeng.github.io/tampermonkey-scripts/shared/og-cover.svg"
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Tampermonkey Scripts · 浏览器油猴脚本合集" />
+    <meta
+      name="twitter:description"
+      content="零依赖、本地运行、可审计。收录 YouTube Smart Filter 与 X Longform Reader。"
+    />
+    <meta
+      name="twitter:image"
+      content="https://itsfengfeng.github.io/tampermonkey-scripts/shared/og-cover.svg"
+    />
+    <link rel="icon" type="image/svg+xml" href="./shared/favicon.svg" />
+    <script>
+      try {
+        var t = localStorage.getItem('ts_site_theme');
+        if (t === 'dark' || t === 'light') {
+          document.documentElement.setAttribute('data-theme', t);
+        }
+      } catch (_e) {}
+    </script>
+    <link rel="stylesheet" href="./shared/base.css" />
+    <link rel="stylesheet" href="./home.css" />
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="container header-inner">
+        <a class="brand" href="./">
+          <img class="brand-mark" src="./shared/favicon.svg" alt="" width="24" height="24" />
+          <span>油猴脚本合集</span>
+        </a>
+        <nav class="header-nav" aria-label="主导航">
+          <a class="nav-link" href="./youtube-smart-filter/">YouTube 过滤</a>
+          <a class="nav-link nav-link-hide-sm" href="#scripts">脚本列表</a>
+          <a class="nav-link nav-link-hide-sm" href="#changelog">更新日志</a>
+          <a
+            class="nav-link nav-link-hide-sm"
+            href="https://github.com/itsfengfeng/tampermonkey-scripts"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            GitHub
+          </a>
+          <button
+            type="button"
+            class="theme-toggle"
+            data-theme-toggle
+            aria-label="切换明暗外观"
+          >
+            <span>深色</span>
+          </button>
+        </nav>
+      </div>
+    </header>
+
+    <main>
+      <section class="home-hero">
+        <div class="container">
+          <a class="release-pill" id="home-release-pill" href="#changelog">
+            <span class="release-dot" aria-hidden="true"></span>
+            <span class="release-pill-ver tabular-nums" id="home-release-ver">v27.0102.1</span>
+            <span id="home-release-label">最新改动 →</span>
+          </a>
+          <h1 class="home-title">
+            把顺手的浏览规则，<span class="hl">装回浏览器</span>
+          </h1>
+          <p class="home-subtitle">
+            收录日常自用的单文件油猴脚本。零外部依赖，数据留在本机，打开源码就能审计。
+          </p>
+          <div class="home-hero-actions">
+            <a class="btn btn-primary" href="./youtube-smart-filter/">打开 YouTube 过滤演示 →</a>
+            <a
+              class="btn btn-secondary"
+              href="https://github.com/itsfengfeng/tampermonkey-scripts"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              查看仓库源码
+            </a>
+          </div>
+          <ul class="feature-pills" aria-label="合集特点">
+            <li class="feature-pill">零外部依赖</li>
+            <li class="feature-pill">单文件可审计</li>
+            <li class="feature-pill">自动检查更新</li>
+            <li class="feature-pill">跟随系统明暗</li>
+          </ul>
+          <div class="home-stats" id="home-stats" aria-label="仓库概览">
+            <div class="home-stat">
+              <strong class="tabular-nums" id="stat-script-count">2</strong>
+              <span>已发布脚本</span>
+            </div>
+            <div class="home-stat">
+              <strong class="tabular-nums" id="stat-release-count">—</strong>
+              <span>累计版本记录</span>
+            </div>
+            <div class="home-stat">
+              <strong class="tabular-nums" id="stat-latest-date">—</strong>
+              <span>最近发版日期</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="scripts">
+        <div class="container">
+          <div class="section-header">
+            <h2 class="section-title">脚本目录</h2>
+            <p class="section-desc">
+              构建时自动读取仓库脚本头与更新日志，新增脚本后总览页自动同步。
+            </p>
+          </div>
+          <div class="script-grid" id="scripts-grid">
+            <div class="script-card script-card-skeleton">正在读取脚本清单…</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="how-to-install">
+        <div class="container">
+          <div class="section-header">
+            <h2 class="section-title">安装只需三步</h2>
+            <p class="section-desc">
+              电脑浏览器安装扩展后一键直装；手机浏览时可复制链接发回电脑打开。
+            </p>
+          </div>
+          <div class="hairline-grid">
+            <div class="hairline-cell">
+              <span class="hairline-cell-index">01 / EXT</span>
+              <h3>先装油猴扩展</h3>
+              <p>在 Chrome、Edge、Firefox 或 Safari 装好 Tampermonkey 或 Violentmonkey。</p>
+            </div>
+            <div class="hairline-cell">
+              <span class="hairline-cell-index">02 / INSTALL</span>
+              <h3>点按钮直接安装</h3>
+              <p>点脚本卡片安装按钮，扩展会弹出确认页，核对权限后点「安装」。</p>
+            </div>
+            <div class="hairline-cell">
+              <span class="hairline-cell-index">03 / UPDATE</span>
+              <h3>后续自动检查更新</h3>
+              <p>每份脚本都写了 @updateURL 和 @downloadURL，发新版后可在扩展面板自动拉取。</p>
+            </div>
+            <div class="hairline-cell">
+              <span class="hairline-cell-index">04 / SYNC</span>
+              <h3>同源 JSON 供他站读取</h3>
+              <p>本站生成 manifest.json，方便个人主页直接拉取当前版本、更新摘要与安装直链。</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="changelog">
+        <div class="container">
+          <div class="section-header">
+            <h2 class="section-title">更新日志</h2>
+            <p class="section-desc">
+              自动切分自根目录 CHANGELOG.md，默认展开最新 3 版。
+            </p>
+          </div>
+          <div id="home-changelog"></div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <span>MIT License · itsfengfeng / tampermonkey-scripts</span>
+        <div class="footer-links">
+          <a href="./youtube-smart-filter/">YouTube Smart Filter</a>
+          <a href="./manifest.json">manifest.json</a>
+          <a
+            href="https://github.com/itsfengfeng/tampermonkey-scripts"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            GitHub
+          </a>
+        </div>
+      </div>
+    </footer>
+
+    <script type="module" src="./home.js"></script>
+  </body>
+</html>
