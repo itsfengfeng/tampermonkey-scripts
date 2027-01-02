@@ -2,6 +2,19 @@
 
 本仓库采用 [CalVer](https://calver.org/)：`vYY.MMDD.MICRO`。
 
+## v27.0102.1 (2027-01-02)
+
+### 新增
+- **YouTube Smart Filter (`scripts/youtube-smart-filter/youtube-smart-filter.user.js`)**：正式首发版本（已通过 ego-browser 真实浏览器搜索页、首页、播放页侧栏深浅双主题断言与截图验收）。
+  - 6 模块零依赖单文件架构（Adapter / Parser / RuleEngine / Sorter / Store / UI），**语言过滤与通用去噪/硬指标/排序彻底解耦**。
+  - Adapter 层在 `document-start` 解析 `ytInitialData` 并只读拦截 `fetch('/youtubei/v1/(search|browse|next)')` 响应副本，按 `videoId` 缓存精确元数据，仅扫描 `ytd-page-manager` 下未带 `hidden` 的当前可见页。
+  - Parser 层纯函数支持中/繁/英/日/韩/德/法/西/俄/土多语播放量（特判直播正在观看、土耳其语 `B=1e3`）、相对时间、时长徽标、多语种检测（纯汉字日语补救、中文夹单个「の」与颜文字 `ツ` 防误判、自动机翻识别）及零依赖 Protobuf `sp` 参数编码。
+  - RuleEngine 层支持 VIP 白名单优先放行、独立语言开关（白/黑名单 + 机翻策略）、清噪、硬指标、关键词/正则屏蔽、必含词高亮与三种处置方式（隐藏 / 淡化悬停还原 / 贴角标）。
+  - Sorter 层双轨无损排序：搜索页服务端 `sp` 粗排 + 全站 CSS `order` 无损精排（固定 `ytd-continuation-item-renderer` 在 `order: 100000`），严禁搬动 DOM。
+  - Store 层支持 `GM_getValue`/`GM_setValue` 防抖 400ms + `pagehide` 刷盘、按页独立开关、4 套内置解耦预设、自定义预设与 JSON 导入导出。
+  - UI 层严格遵循 Trusted Types 零 `innerHTML` 规范，自动适配 `html[dark]` 深浅主题，提供顶部快捷工具条、芯片悬停预览、被隐藏清单抽屉、卡片快捷拉黑/放行及带冷却上限的平滑续载。
+- **根目录 `.gitattributes`**：锁定 LF 换行，保障 macOS 与 Windows 跨平台一致。
+
 ## v26.1229.2 (2026-12-29)
 
 ### 社区贡献：自适应悬浮目录布局（PR #3，by @Justinxueking）

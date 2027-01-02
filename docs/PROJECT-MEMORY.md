@@ -85,3 +85,29 @@
 - 验收用 ego-browser 独立测试页：真实点击、断言、截图视觉自检三件套缺一不可。
 - 任何时候不打印 token/密钥；不动 Orca/Cindy 私有记忆目录。
 - 报告只报结论与关键路径，细节落本文件或 CHANGELOG，不在聊天里堆日志。
+
+---
+
+## 多脚本总仓架构增补（2027-01-02）
+
+- 仓库按 `scripts/<script-name>/` 独立分目录管理多个零依赖单文件油猴脚本（每个目录含 `<script-name>.user.js` 与 `README.md`）。
+- 根 `.gitattributes` 锁定 `* text=auto eol=lf`（二进制扩展名标 `binary`），保障 Mac / Win10 跨平台换行一致。
+- 所有脚本共享同一套 CalVer 五处同步与 ego-browser 真机 QA 红线；未完成真机验收前不推送远端、不打发版 tag。
+
+## 新脚本登记：YouTube Smart Filter（`v27.0102.1`，2027-01-02 已发版验收）
+
+- 脚本路径：`scripts/youtube-smart-filter/youtube-smart-filter.user.js`（零依赖单文件，6 模块：Adapter / Parser / RuleEngine / Sorter / Store / UI）。
+- 文档路径：`scripts/youtube-smart-filter/README.md`。
+- 脚本 SHA-256：`690e4196e1c9a860fd8afc3f335db3b679cc03c6246d4bb89fc236c46d8253a7`。
+- 验收状态：已通过 3 轮 ego-browser 真实浏览器断言与截图验收（覆盖搜索页、首页、播放页侧栏深浅双主题，控制台零 Trusted Types 报错）。
+- **核心设计约定**：
+  - **语言与通用彻底解耦**：`rules.language.enabled` 为独立总开关；关闭时排序、硬指标、去噪、频道白/黑名单、关键词/正则及预设全部独立可用。
+  - **只读拦截 + 可见页限定**：`document-start` 解析 `ytInitialData` 并 `res.clone().json()` 只读拦截 `fetch('/youtubei/v1/(search|browse|next)')`，绝不篡改响应；扫描范围仅限 `ytd-page-manager` 下无 `hidden` 属性的当前可见页。
+  - **无损 CSS `order` 排序**：严禁用 `appendChild`/`insertBefore` 搬动视频卡片；将 `ytd-continuation-item-renderer` 固定在 `order: 100000` 垫底，关闭排序时清空 `style.order`。
+  - **Strict Trusted Types**：全文零 `innerHTML` / `outerHTML` / `insertAdjacentHTML`，所有 DOM 由 `document.createElement` + `textContent` 构建；`MutationObserver` 仅挂在 `ytd-app` 且仅开 `{ childList: true, subtree: true }`（绝不开 `attributes`）。
+  - **多语边界防误判**：土耳其语 `B = 1e3`、直播正在观看返回 `null`、中文夹单个「の」与颜文字 `ツ` 不误判为日语、纯汉字日语靠频道/简介补救、ASCII 频道名不误报自动机翻。
+  - **双轨搜索 `sp` 编码**：精简纯 JS Protobuf 编码器输出原生 Base64，交由 `URLSearchParams.set` 单次 percent-encoding；线上 `searchFilterRenderer` 时长枚举为 `short=4`（`<3m`，`EgIYBA==`）、`medium=5`（`3-20m`，`EgIYBQ==`）、`long=2`（`>20m`，`EgIYAg==`）。
+  - **首轮 ego-browser 真机验收修复要点（2027-01-02）**：
+    - `Adapter.collectCards` 必须排除嵌套在 `ytd-video-renderer`、`ytd-compact-video-renderer`、`ytd-grid-video-renderer`、`ytd-expandable-metadata-renderer`、`yt-lockup-view-model` 内的章节列表（避免 `ytd-horizontal-card-list-renderer` 被误判为混杂货架隐藏）。
+    - `.ysf-badge-wrap` 经 `Adapter.resolveBadgeHost` 挂载到卡片内部纵向文字/元信息容器（不直接挂横向 flex 根节点），且 `.ysf-badge` / `.ysf-mini-btn` 强制 `white-space: nowrap; flex-shrink: 0;`。兼容 YouTube 2027 新版 camelCase 类名（`.ytLockupMetadataViewModelTextContainer` / `.ytLockupViewModelMetadata` / `.ytLockupMetadataViewModelTitle` / `.ytContentMetadataViewModelMetadataRow` / `.ytBadgeShapeText`）与旧版 kebab-case BEM 类名，并以 `yt-lockup-view-model` 作为 `ytd-rich-item-renderer` 的兜底容器。
+    - 语言检测汉字特征表拆分为严格两两互斥的 4 集合（`JP_DISTINCT_SET` / `SC_ONLY_CHARS` / `TC_STRICT_ONLY_CHARS` / `TC_JP_SHARED_NON_SC`），兼顾高频繁中识别与纯汉字日语补救，绝不把与日语新字体共享的字放进 `TC_STRICT_ONLY_CHARS`。
