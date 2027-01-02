@@ -98,6 +98,7 @@
 
 - 脚本路径：`scripts/youtube-smart-filter/youtube-smart-filter.user.js`（零依赖单文件，6 模块：Adapter / Parser / RuleEngine / Sorter / Store / UI）。
 - 文档路径：`scripts/youtube-smart-filter/README.md`。
+- 发版基线：tag `v27.0102.1`，提交 `394de2a`（`394de2ae78532265bf6920eb646a9201fdff7b10`）。
 - 脚本 SHA-256：`690e4196e1c9a860fd8afc3f335db3b679cc03c6246d4bb89fc236c46d8253a7`。
 - 验收状态：已通过 3 轮 ego-browser 真实浏览器断言与截图验收（覆盖搜索页、首页、播放页侧栏深浅双主题，控制台零 Trusted Types 报错）。
 - **核心设计约定**：
